@@ -1,0 +1,1 @@
+export { getWallets } from "@wallet-standard/app";

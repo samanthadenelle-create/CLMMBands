@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CLMM Dashboard — Connect Wallet</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f172a;
+      --card: #1b1f2a;
+      --text: #e5e7eb;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --success: #22c55e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: Inter, Segoe UI, system-ui, sans-serif;
+      background: radial-gradient(circle at top, #1e293b, var(--bg) 55%);
+      color: var(--text);
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+    .card {
+      width: min(520px, 100%);
+      background: var(--card);
+      border: 1px solid #334155;
+      border-radius: 16px;
+      padding: 28px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+    }
+    h1 { margin: 0 0 8px; font-size: 1.5rem; }
+    p { margin: 0 0 20px; color: var(--muted); line-height: 1.5; }
+    button {
+      width: 100%;
+      border: 0;
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 10px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      color: white;
+      background: var(--accent);
+    }
+    button.secondary { background: #374151; }
+    button:disabled { opacity: 0.55; cursor: not-allowed; }
+    #status {
+      margin-top: 16px;
+      padding: 12px;
+      border-radius: 10px;
+      background: #111827;
+      color: var(--muted);
+      min-height: 48px;
+      white-space: pre-wrap;
+    }
+    #status.ok { color: var(--success); border: 1px solid #166534; }
+    #status.err { color: #fca5a5; border: 1px solid #7f1d1d; }
+    .hint { font-size: 0.85rem; color: var(--muted); margin-top: 12px; }
+    #account-picker h2 {
+      margin: 0 0 8px;
+      font-size: 1.15rem;
+    }
+    #account-list button {
+      text-align: left;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.92rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div id="connect-panel">
+      <h1>Connect Solana Wallet</h1>
+      <p>
+        Link your wallet to the CLMM Band Manager for Orca band creation and signed
+        swaps. Open this page in Chrome (same browser where your Jupiter / Phantom
+        extension is installed). The desktop app cannot see Chrome extensions directly —
+        it opens this tab for you.
+      </p>
+
+      <button id="jupiter-btn" type="button">Jupiter Wallet (Chrome extension)</button>
+      <button id="phantom-btn" type="button" class="secondary">Phantom (browser extension)</button>
+      <button id="solflare-btn" type="button" class="secondary">Solflare (browser extension)</button>
+      <button id="wc-btn" type="button" class="secondary">WalletConnect (QR / mobile)</button>
+    </div>
+
+    <div id="account-picker" style="display: none;">
+      <h2>Select Jupiter Account</h2>
+      <p style="margin: 0 0 16px; color: var(--muted); line-height: 1.5;">
+        Jupiter has multiple linked accounts. Pick the one you want for Orca bands and swaps.
+      </p>
+      <div id="account-list"></div>
+    </div>
+
+    <div id="sign-panel" style="display: none;">
+      <h1>Sign Transaction</h1>
+      <p>CLMM Dashboard built an Orca SOL/USDC transaction. Review and approve in your wallet.</p>
+      <div id="sign-summary" style="margin-bottom: 16px; color: var(--muted); white-space: pre-wrap;"></div>
+      <button id="sign-btn" type="button">Sign Transaction</button>
+    </div>
+
+    <div id="status">Choose a connection method.</div>
+    <div class="hint">
+      After connecting, return to the desktop app — it will detect your address automatically.
+      You can close this tab once you see the green connected message.
+    </div>
+  </div>
+
+  <script>
+    window.CLMM_PROJECT_ID = "{{PROJECT_ID}}";
+  </script>
+  <script type="module" src="/connect.js"></script>
+</body>
+</html>

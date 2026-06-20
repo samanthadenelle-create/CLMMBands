@@ -1,0 +1,16 @@
+{
+  "name": "clmm-wallet-bridge",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:vendor": "node build-vendor.mjs"
+  },
+  "dependencies": {
+    "@solana/web3.js": "1.98.4",
+    "@wallet-standard/app": "1.1.0",
+    "@wallet-standard/features": "1.1.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.5"
+  }
+}

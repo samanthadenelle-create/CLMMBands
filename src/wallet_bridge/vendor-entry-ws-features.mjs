@@ -1,0 +1,1 @@
+export { StandardConnect } from "@wallet-standard/features";

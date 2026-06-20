@@ -1,0 +1,12 @@
+customtkinter>=5.2.2
+requests>=2.31.0
+matplotlib>=3.8.0
+pillow>=10.0.0
+pyinstaller>=6.3.0
+PySocks>=1.7.1
+whirlpool-essentials
+solana>=0.35.0
+solders>=0.21.0
+anchorpy>=0.20.0
+borsh-construct>=0.1.0
+cryptography>=42.0.0

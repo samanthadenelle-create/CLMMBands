@@ -1,0 +1,2677 @@
+from __future__ import annotations
+
+import logging
+import threading
+import tkinter as tk
+from datetime import datetime, timedelta, timezone
+from tkinter import messagebox, ttk
+from typing import Any
+
+import customtkinter as ctk
+import matplotlib.pyplot as plt
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.figure import Figure
+
+from src.config_store import app_data_dir, load_settings, save_settings
+from src.data_sources import DATA_SOURCES, merge_enabled_sources, vpn_only_source_ids
+from src.models import PortfolioSummary, Position, SwapComparisonResult
+from src.services.http_utils import KAMINO_VPN_HINT, NORD_PROXY_HINT
+from src.services.jupiter_client import SOL_MINT, USDC_MINT
+from src.services.advisor_service import AdvisorService
+from src.services.portfolio_service import PortfolioService
+from src.services.rotation_strategy_service import RotationStrategyService
+from src.services.skr_staking_service import SkrStakingService
+from src.services.swap_comparison_service import SwapComparisonService
+from src.services.wallet_connect_service import WalletConnectService, SIGN_TIMEOUT_MS
+from src.services.hot_wallet_store import HotWalletStore
+from src.services.orca_auto_rebalance_service import AutoRebalanceResult, OrcaAutoRebalanceService
+from src.services.orca_auto_state import load_orca_auto_state, rebalance_cost_summary
+from src.services.rotation_state import load_rotation_state
+from src.services.orca_band_service import OrcaBandService, OrcaBandSnapshot
+from src.services.orca_position_opener import OrcaPositionOpener
+
+logger = logging.getLogger(__name__)
+
+CARD_BG = "#1b1f2a"
+ACCENT = "#3b82f6"
+SUCCESS = "#22c55e"
+WARNING = "#f59e0b"
+DANGER = "#ef4444"
+MUTED = "#94a3b8"
+
+
+class CLMMDashboardApp(ctk.CTk):
+    def __init__(self) -> None:
+        super().__init__()
+        self.settings = load_settings()
+        ctk.set_appearance_mode(self.settings.get("theme", "dark"))
+        ctk.set_default_color_theme("blue")
+
+        self.title("CLMM Band Manager Dashboard")
+        self.geometry("1280x820")
+        self.minsize(1100, 700)
+
+        self.portfolio_service = PortfolioService(self.settings)
+        self.swap_service = SwapComparisonService(self.settings)
+        self.advisor_service = AdvisorService(self.settings)
+        self.rotation_service = RotationStrategyService(self.settings)
+        self.staking_service = SkrStakingService(self.settings)
+        self.wallet_service = WalletConnectService(self.settings)
+        self.orca_service = OrcaBandService(self.settings)
+        self.orca_opener = OrcaPositionOpener(self.settings)
+        self.hot_wallet = HotWalletStore()
+        self.orca_auto = OrcaAutoRebalanceService(self.settings, hot_wallet=self.hot_wallet)
+        self.portfolio: PortfolioSummary | None = None
+        self._orca_snapshot: OrcaBandSnapshot | None = None
+        self._last_rotation_eval: Any = None
+        self._last_staking_snapshot: Any = None
+        self._last_unstake_rec: Any = None
+        self._refresh_job: str | None = None
+        self._rotation_job: str | None = None
+        self._refreshing = False
+        self._vpn_active: bool | None = None
+        self._vpn_checking = False
+        self._wallet_poll_job: str | None = None
+        self._wallet_poll_deadline: datetime | None = None
+        self._sign_poll_job: str | None = None
+        self._sign_poll_deadline: datetime | None = None
+        self._sign_request_id: str = ""
+        self._broadcast_timeout_job: str | None = None
+        self._broadcast_hard_timeout_job: str | None = None
+        self._broadcast_finished = False
+        self._after_swap_open = False
+        self._orca_refreshing = False
+        self._orca_refresh_timeout_job: str | None = None
+        self._orca_auto_job: str | None = None
+        self._orca_auto_running = False
+
+        self._build_header()
+        self._build_tabs()
+        self._apply_wallet_from_settings()
+        self._sync_wallet_ui()
+        self._schedule_auto_refresh()
+        self._schedule_rotation_monitor()
+        self._schedule_orca_auto_rebalance()
+        self._check_kamino_on_startup()
+
+    def _build_header(self) -> None:
+        header = ctk.CTkFrame(self, fg_color="transparent")
+        header.pack(fill="x", padx=20, pady=(16, 8))
+
+        title = ctk.CTkLabel(
+            header,
+            text="CLMM Band Manager",
+            font=ctk.CTkFont(size=24, weight="bold"),
+        )
+        title.pack(side="left")
+
+        controls = ctk.CTkFrame(header, fg_color="transparent")
+        controls.pack(side="right")
+
+        self.wallet_entry = ctk.CTkEntry(
+            controls,
+            placeholder_text="Wallet address (paste or Connect)",
+            width=280,
+        )
+        self.wallet_entry.pack(side="left", padx=(0, 6))
+
+        self.connect_wallet_button = ctk.CTkButton(
+            controls,
+            text="Connect",
+            width=88,
+            command=self._connect_wallet,
+            fg_color=ACCENT,
+        )
+        self.connect_wallet_button.pack(side="left", padx=(0, 6))
+
+        self.disconnect_wallet_button = ctk.CTkButton(
+            controls,
+            text="Disconnect",
+            width=96,
+            command=self._disconnect_wallet,
+            fg_color="#374151",
+            hover_color="#4b5563",
+        )
+
+        self.vpn_button = ctk.CTkButton(
+            controls,
+            text="VPN …",
+            width=88,
+            command=self._check_vpn_status,
+            fg_color="#374151",
+            hover_color="#4b5563",
+        )
+        self.vpn_button.pack(side="left", padx=(0, 8))
+
+        self.refresh_button = ctk.CTkButton(
+            controls,
+            text="Refresh",
+            width=100,
+            command=self.refresh_data,
+        )
+        self.refresh_button.pack(side="left")
+
+        self.status_label = ctk.CTkLabel(
+            self,
+            text="Ready",
+            text_color=MUTED,
+            anchor="w",
+        )
+        self.status_label.pack(fill="x", padx=24, pady=(0, 8))
+
+    def _build_tabs(self) -> None:
+        self.tabs = ctk.CTkTabview(self, width=1220, height=700)
+        self.tabs.pack(fill="both", expand=True, padx=20, pady=(0, 20))
+
+        self.overview_tab = self.tabs.add("Overview")
+        self.positions_tab = self.tabs.add("Positions")
+        self.metrics_tab = self.tabs.add("Metrics & Fees")
+        self.advisor_tab = self.tabs.add("AI Advisor")
+        self.strategy_tab = self.tabs.add("SKR Strategy")
+        self.orca_tab = self.tabs.add("Orca SOL/USDC")
+        self.settings_tab = self.tabs.add("Settings")
+
+        self._build_overview_tab()
+        self._build_positions_tab()
+        self._build_metrics_tab()
+        self._build_advisor_tab()
+        self._build_strategy_tab()
+        self._build_orca_tab()
+        self._build_settings_tab()
+
+    def _build_overview_tab(self) -> None:
+        self.overview_cards = ctk.CTkFrame(self.overview_tab, fg_color="transparent")
+        self.overview_cards.pack(fill="x", pady=(8, 16))
+
+        self.card_labels: dict[str, ctk.CTkLabel] = {}
+        card_defs = [
+            ("total_value", "Total CLMM Value", "$0.00"),
+            ("total_fees", "Fees Harvested", "$0.00"),
+            ("avg_apr", "Weighted APR (7d)", "0.00%"),
+            ("in_range", "In-Range (7d est.)", "0.00%"),
+            ("total_pnl", "Total PnL", "$0.00"),
+            ("positions_count", "Active Positions", "0"),
+        ]
+        for idx, (key, title, default) in enumerate(card_defs):
+            card = self._make_card(self.overview_cards, title, default)
+            card.grid(row=idx // 3, column=idx % 3, padx=8, pady=8, sticky="nsew")
+            self.overview_cards.grid_columnconfigure(idx % 3, weight=1)
+            self.card_labels[key] = card.value_label
+
+        self.overview_errors = ctk.CTkTextbox(self.overview_tab, height=120)
+        self.overview_errors.pack(fill="x", padx=8, pady=8)
+        self.overview_errors.configure(state="disabled")
+
+        self.overview_positions_frame = ctk.CTkScrollableFrame(
+            self.overview_tab,
+            label_text="Top Positions",
+            height=320,
+        )
+        self.overview_positions_frame.pack(fill="both", expand=True, padx=8, pady=8)
+
+    def _make_card(self, parent: ctk.CTkFrame, title: str, value: str) -> Any:
+        frame = ctk.CTkFrame(parent, fg_color=CARD_BG, corner_radius=12)
+        title_label = ctk.CTkLabel(frame, text=title, text_color=MUTED)
+        title_label.pack(anchor="w", padx=16, pady=(14, 4))
+        value_label = ctk.CTkLabel(
+            frame,
+            text=value,
+            font=ctk.CTkFont(size=22, weight="bold"),
+        )
+        value_label.pack(anchor="w", padx=16, pady=(0, 14))
+        frame.value_label = value_label
+        return frame
+
+    def _build_positions_tab(self) -> None:
+        style = ttk.Style()
+        style.theme_use("clam")
+        style.configure(
+            "Treeview",
+            background="#111827",
+            fieldbackground="#111827",
+            foreground="#e5e7eb",
+            rowheight=28,
+            borderwidth=0,
+        )
+        style.configure(
+            "Treeview.Heading",
+            background="#1f2937",
+            foreground="#f9fafb",
+            relief="flat",
+        )
+        style.map("Treeview", background=[("selected", "#2563eb")])
+
+        columns = (
+            "pair",
+            "dex",
+            "lower",
+            "upper",
+            "price",
+            "in_range",
+            "value",
+            "deposited",
+            "fees",
+            "pnl",
+            "il",
+        )
+        self.positions_tree = ttk.Treeview(
+            self.positions_tab,
+            columns=columns,
+            show="headings",
+            height=18,
+        )
+        headings = {
+            "pair": "Pair",
+            "dex": "DEX",
+            "lower": "Lower",
+            "upper": "Upper",
+            "price": "Price",
+            "in_range": "In Range",
+            "value": "Value",
+            "deposited": "Deposited",
+            "fees": "Fees",
+            "pnl": "PnL",
+            "il": "Est. IL",
+        }
+        widths = {
+            "pair": 110,
+            "dex": 80,
+            "lower": 90,
+            "upper": 90,
+            "price": 90,
+            "in_range": 90,
+            "value": 90,
+            "deposited": 90,
+            "fees": 80,
+            "pnl": 80,
+            "il": 80,
+        }
+        for col in columns:
+            self.positions_tree.heading(col, text=headings[col])
+            self.positions_tree.column(col, width=widths[col], anchor="center")
+
+        scrollbar = ttk.Scrollbar(
+            self.positions_tab,
+            orient="vertical",
+            command=self.positions_tree.yview,
+        )
+        self.positions_tree.configure(yscrollcommand=scrollbar.set)
+        self.positions_tree.pack(side="left", fill="both", expand=True, padx=(8, 0), pady=8)
+        scrollbar.pack(side="right", fill="y", padx=(0, 8), pady=8)
+
+        self.positions_tree.bind("<<TreeviewSelect>>", self._on_position_selected)
+
+        detail_frame = ctk.CTkFrame(self.positions_tab, fg_color=CARD_BG)
+        detail_frame.pack(fill="x", padx=8, pady=(0, 8))
+        self.position_detail_label = ctk.CTkLabel(
+            detail_frame,
+            text="Select a position for details.",
+            justify="left",
+            anchor="w",
+        )
+        self.position_detail_label.pack(fill="x", padx=12, pady=12)
+
+    def _build_metrics_tab(self) -> None:
+        top = ctk.CTkFrame(self.metrics_tab, fg_color="transparent")
+        top.pack(fill="x", padx=8, pady=8)
+
+        self.metrics_position_menu = ctk.CTkOptionMenu(
+            top,
+            values=["No positions"],
+            command=self._update_metrics_chart,
+            width=280,
+        )
+        self.metrics_position_menu.pack(side="left", padx=(0, 12))
+
+        self.fees_summary_label = ctk.CTkLabel(
+            top,
+            text="Fees vs estimated costs will appear after refresh.",
+            justify="left",
+        )
+        self.fees_summary_label.pack(side="left", fill="x", expand=True)
+
+        chart_frame = ctk.CTkFrame(self.metrics_tab, fg_color=CARD_BG)
+        chart_frame.pack(fill="both", expand=True, padx=8, pady=8)
+
+        self.figure = Figure(figsize=(8, 4), dpi=100, facecolor=CARD_BG)
+        self.ax = self.figure.add_subplot(111)
+        self._style_chart_axes()
+        self.chart_canvas = FigureCanvasTkAgg(self.figure, master=chart_frame)
+        self.chart_canvas.get_tk_widget().pack(fill="both", expand=True, padx=8, pady=8)
+
+        swap_frame = ctk.CTkFrame(self.metrics_tab, fg_color=CARD_BG)
+        swap_frame.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+
+        ctk.CTkLabel(
+            swap_frame,
+            text="Live Swap Comparison (read-only)",
+            font=ctk.CTkFont(weight="bold"),
+        ).pack(anchor="w", padx=12, pady=(12, 4))
+        ctk.CTkLabel(
+            swap_frame,
+            text=(
+                "Compares Kamino KSwap routers (Raydium, Jupiter Metis, DFlow, Titan, …), "
+                "Jupiter API, and Raydium direct. Best output highlighted."
+            ),
+            text_color=MUTED,
+            justify="left",
+            anchor="w",
+            wraplength=900,
+        ).pack(fill="x", padx=12, pady=(0, 8))
+
+        swap_row = ctk.CTkFrame(swap_frame, fg_color="transparent")
+        swap_row.pack(fill="x", padx=12, pady=4)
+
+        self.swap_amount_entry = ctk.CTkEntry(swap_row, placeholder_text="Amount", width=120)
+        self.swap_amount_entry.insert(0, "1.0")
+        self.swap_amount_entry.pack(side="left", padx=(0, 8))
+
+        self.swap_direction = ctk.CTkOptionMenu(
+            swap_row,
+            values=["SOL → USDC", "USDC → SOL"],
+            width=140,
+        )
+        self.swap_direction.pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(
+            swap_row,
+            text="Compare Live Quotes",
+            command=self._fetch_swap_comparison,
+        ).pack(side="left")
+
+        self.swap_recommendation_label = ctk.CTkLabel(
+            swap_frame,
+            text="Run a comparison to see best venue by output amount.",
+            justify="left",
+            anchor="w",
+        )
+        self.swap_recommendation_label.pack(fill="x", padx=12, pady=(8, 4))
+
+        swap_table_wrap = ctk.CTkFrame(swap_frame, fg_color="transparent")
+        swap_table_wrap.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+
+        swap_columns = (
+            "rank",
+            "provider",
+            "venue",
+            "output",
+            "min_output",
+            "impact",
+            "fees",
+            "route",
+        )
+        self.swap_tree = ttk.Treeview(
+            swap_table_wrap,
+            columns=swap_columns,
+            show="headings",
+            height=7,
+        )
+        swap_headings = {
+            "rank": "#",
+            "provider": "Provider",
+            "venue": "Venue",
+            "output": "Output",
+            "min_output": "Min Out",
+            "impact": "Impact %",
+            "fees": "Fees (bps)",
+            "route": "Route / Notes",
+        }
+        swap_widths = {
+            "rank": 36,
+            "provider": 110,
+            "venue": 120,
+            "output": 100,
+            "min_output": 100,
+            "impact": 72,
+            "fees": 72,
+            "route": 280,
+        }
+        for col in swap_columns:
+            self.swap_tree.heading(col, text=swap_headings[col])
+            anchor = "w" if col in {"provider", "venue", "route"} else "center"
+            self.swap_tree.column(col, width=swap_widths[col], anchor=anchor)
+
+        swap_scroll = ttk.Scrollbar(
+            swap_table_wrap,
+            orient="vertical",
+            command=self.swap_tree.yview,
+        )
+        self.swap_tree.configure(yscrollcommand=swap_scroll.set)
+        self.swap_tree.pack(side="left", fill="both", expand=True)
+        swap_scroll.pack(side="right", fill="y")
+
+    def _build_advisor_tab(self) -> None:
+        top = ctk.CTkFrame(self.advisor_tab, fg_color=CARD_BG)
+        top.pack(fill="x", padx=8, pady=8)
+
+        ctk.CTkLabel(
+            top,
+            text="AI Portfolio Advisor",
+            font=ctk.CTkFont(size=18, weight="bold"),
+        ).pack(anchor="w", padx=12, pady=(12, 4))
+        ctk.CTkLabel(
+            top,
+            text=(
+                "Conservative guidance for SKR rotation, CLMM band placement, and swap timing. "
+                "Uses live portfolio + quote data; optional LLM narrative if API key is set."
+            ),
+            text_color=MUTED,
+            justify="left",
+            anchor="w",
+            wraplength=900,
+        ).pack(fill="x", padx=12, pady=(0, 8))
+
+        controls = ctk.CTkFrame(top, fg_color="transparent")
+        controls.pack(fill="x", padx=12, pady=(0, 12))
+
+        ctk.CTkLabel(controls, text="Risk profile:").pack(side="left", padx=(0, 8))
+        self.risk_profile_menu = ctk.CTkOptionMenu(
+            controls,
+            values=["conservative", "balanced", "growth"],
+            width=140,
+        )
+        self.risk_profile_menu.set(self.settings.get("risk_profile", "conservative"))
+        self.risk_profile_menu.pack(side="left", padx=(0, 16))
+
+        ctk.CTkButton(
+            controls,
+            text="Generate Guidance",
+            command=self._generate_advisor_guidance,
+            width=160,
+        ).pack(side="left")
+
+        self.advisor_status_label = ctk.CTkLabel(
+            controls,
+            text="",
+            text_color=MUTED,
+            anchor="w",
+        )
+        self.advisor_status_label.pack(side="left", padx=12)
+
+        self.advisor_text = ctk.CTkTextbox(self.advisor_tab, wrap="word")
+        self.advisor_text.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.advisor_text.insert(
+            "1.0",
+            (
+                "Click Generate Guidance for a personalized plan.\n\n"
+                f"Default SKR position: {self.settings.get('skr_balance', 0):,.0f} SKR "
+                "(Seeker — adjust in Settings).\n\n"
+                "Informational only — not financial advice."
+            ),
+        )
+        self.advisor_text.configure(state="disabled")
+
+    def _build_strategy_tab(self) -> None:
+        stake_header = ctk.CTkFrame(self.strategy_tab, fg_color=CARD_BG)
+        stake_header.pack(fill="x", padx=8, pady=(8, 4))
+
+        ctk.CTkLabel(
+            stake_header,
+            text="SKR Guardian Staking",
+            font=ctk.CTkFont(size=18, weight="bold"),
+        ).pack(anchor="w", padx=12, pady=(12, 4))
+        ctk.CTkLabel(
+            stake_header,
+            text=(
+                "Pulls your Solana Mobile Guardian stake (staked + liquid SKR, APY, rewards). "
+                "Orca uses wallet SOL; SKR unstake is only for rotation sells when the signal fires."
+            ),
+            text_color=MUTED,
+            justify="left",
+            anchor="w",
+            wraplength=920,
+        ).pack(fill="x", padx=12, pady=(0, 8))
+
+        stake_row = ctk.CTkFrame(stake_header, fg_color="transparent")
+        stake_row.pack(fill="x", padx=12, pady=(0, 8))
+        ctk.CTkButton(stake_row, text="Refresh Staking Stats", command=self._refresh_skr_staking).pack(
+            side="left"
+        )
+        self.staking_status_label = ctk.CTkLabel(stake_row, text="Not loaded yet", anchor="w")
+        self.staking_status_label.pack(side="left", padx=12)
+
+        self.staking_summary_label = ctk.CTkLabel(
+            stake_header,
+            text="Staking: —",
+            justify="left",
+            anchor="w",
+        )
+        self.staking_summary_label.pack(fill="x", padx=12, pady=(0, 12))
+
+        header = ctk.CTkFrame(self.strategy_tab, fg_color=CARD_BG)
+        header.pack(fill="x", padx=8, pady=8)
+
+        ctk.CTkLabel(
+            header,
+            text="SKR Smart Rotation",
+            font=ctk.CTkFont(size=18, weight="bold"),
+        ).pack(anchor="w", padx=12, pady=(12, 4))
+        ctk.CTkLabel(
+            header,
+            text=(
+                "Watches SKR price (DexScreener, Jupiter, Kamino), signals small tranche sells on "
+                "bounces/take-profit, compares swap routes, and recommends Kamino vault deployment. "
+                "Pilot mode defaults to ~$500/tranche. Execution is manual until wallet signing is added."
+            ),
+            text_color=MUTED,
+            justify="left",
+            anchor="w",
+            wraplength=920,
+        ).pack(fill="x", padx=12, pady=(0, 8))
+
+        row = ctk.CTkFrame(header, fg_color="transparent")
+        row.pack(fill="x", padx=12, pady=(0, 12))
+        ctk.CTkButton(row, text="Run Strategy Check", command=self._run_rotation_strategy).pack(side="left")
+        ctk.CTkButton(
+            row,
+            text="Mark Tranche Done",
+            command=self._mark_rotation_tranche,
+            fg_color="#166534",
+        ).pack(side="left", padx=8)
+        self.strategy_signal_label = ctk.CTkLabel(row, text="Not checked yet", anchor="w")
+        self.strategy_signal_label.pack(side="left", padx=12)
+
+        ctrl = ctk.CTkFrame(header, fg_color="transparent")
+        ctrl.pack(fill="x", padx=12, pady=(0, 8))
+        self.skr_auto_deploy_switch = ctk.CTkSwitch(
+            ctrl,
+            text="Auto-sell SKR tranche → deploy into Orca band",
+            command=self._toggle_skr_auto_deploy,
+        )
+        self.skr_auto_deploy_switch.pack(side="left", padx=(0, 18))
+        if int(self.settings.get("skr_auto_deploy_to_band", 0)):
+            self.skr_auto_deploy_switch.select()
+        self.orca_live_switch = ctk.CTkSwitch(
+            ctrl,
+            text="Live execution (off = dry-run)",
+            command=self._toggle_orca_live,
+        )
+        self.orca_live_switch.pack(side="left")
+        if int(self.settings.get("orca_auto_live", 0)):
+            self.orca_live_switch.select()
+
+        basis_row = ctk.CTkFrame(header, fg_color="transparent")
+        basis_row.pack(fill="x", padx=12, pady=(0, 8))
+        ctk.CTkLabel(basis_row, text="My SKR avg cost ($):").pack(side="left", padx=(0, 6))
+        self.skr_cost_basis_entry = ctk.CTkEntry(basis_row, width=120)
+        self.skr_cost_basis_entry.insert(0, str(self.settings.get("skr_cost_basis_usd", 0) or 0))
+        self.skr_cost_basis_entry.pack(side="left", padx=(0, 6))
+        ctk.CTkLabel(basis_row, text="Min profit to sell (%):").pack(side="left", padx=(12, 6))
+        self.skr_min_profit_entry = ctk.CTkEntry(basis_row, width=80)
+        self.skr_min_profit_entry.insert(0, str(self.settings.get("skr_min_profit_pct", 20) or 0))
+        self.skr_min_profit_entry.pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            basis_row, text="Save", width=70, command=self._save_skr_cost_basis
+        ).pack(side="left", padx=(6, 0))
+
+        self.strategy_price_label = ctk.CTkLabel(
+            header,
+            text="Prices: —",
+            justify="left",
+            anchor="w",
+        )
+        self.strategy_price_label.pack(fill="x", padx=12, pady=(0, 8))
+
+        chart_frame = ctk.CTkFrame(self.strategy_tab, fg_color=CARD_BG)
+        chart_frame.pack(fill="x", padx=8, pady=(0, 8))
+        ctk.CTkLabel(
+            chart_frame,
+            text="SKR Price & Sell Points",
+            font=ctk.CTkFont(size=15, weight="bold"),
+        ).pack(anchor="w", padx=12, pady=(10, 2))
+        self.skr_figure = Figure(figsize=(8, 2.6), dpi=100)
+        self.skr_figure.patch.set_facecolor("#111827")
+        self.skr_ax = self.skr_figure.add_subplot(111)
+        self.skr_canvas = FigureCanvasTkAgg(self.skr_figure, master=chart_frame)
+        self.skr_canvas.get_tk_widget().pack(fill="x", padx=12, pady=(0, 10))
+        self._render_skr_chart()
+
+        self.strategy_detail = ctk.CTkTextbox(self.strategy_tab, wrap="word", height=220)
+        self.strategy_detail.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.strategy_detail.insert(
+            "1.0",
+            "Click Run Strategy Check to watch SKR price and get tranche + vault guidance.\n",
+        )
+        self.strategy_detail.configure(state="disabled")
+
+    def _build_orca_tab(self) -> None:
+        header = ctk.CTkFrame(self.orca_tab, fg_color=CARD_BG)
+        header.pack(fill="x", padx=8, pady=8)
+
+        ctk.CTkLabel(
+            header,
+            text="Orca SOL/USDC CLMM Band",
+            font=ctk.CTkFont(size=18, weight="bold"),
+        ).pack(anchor="w", padx=12, pady=(12, 4))
+        ctk.CTkLabel(
+            header,
+            text=(
+                "Hot wallet (~$500 band only) signs locally for overnight auto-rebalance. "
+                "Keep SKR on your main Jupiter wallet. Manual create still works via browser if hot wallet is locked."
+            ),
+            text_color=MUTED,
+            justify="left",
+            anchor="w",
+            wraplength=920,
+        ).pack(fill="x", padx=12, pady=(0, 8))
+
+        hot_row = ctk.CTkFrame(header, fg_color="#111827")
+        hot_row.pack(fill="x", padx=12, pady=(0, 8))
+        ctk.CTkLabel(
+            hot_row,
+            text="Hot wallet (auto-rebalance)",
+            font=ctk.CTkFont(weight="bold"),
+        ).pack(anchor="w", padx=10, pady=(8, 4))
+        hot_btn_row = ctk.CTkFrame(hot_row, fg_color="transparent")
+        hot_btn_row.pack(fill="x", padx=10, pady=(0, 4))
+        ctk.CTkButton(hot_btn_row, text="Generate", width=90, command=self._hot_wallet_generate).pack(
+            side="left", padx=(0, 6)
+        )
+        ctk.CTkButton(hot_btn_row, text="Import Key", width=90, command=self._hot_wallet_import).pack(
+            side="left", padx=(0, 6)
+        )
+        ctk.CTkButton(hot_btn_row, text="Unlock", width=80, command=self._hot_wallet_unlock).pack(
+            side="left", padx=(0, 6)
+        )
+        ctk.CTkButton(
+            hot_btn_row,
+            text="Lock",
+            width=70,
+            fg_color="#374151",
+            command=self._hot_wallet_lock,
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            hot_btn_row,
+            text="Remove",
+            width=80,
+            fg_color="#7f1d1d",
+            command=self._hot_wallet_remove,
+        ).pack(side="left")
+        self.orca_auto_switch = ctk.CTkSwitch(
+            hot_row,
+            text="Auto-rebalance while app is open (hot wallet must be unlocked)",
+            command=self._toggle_orca_auto_rebalance,
+        )
+        self.orca_auto_switch.pack(anchor="w", padx=10, pady=(4, 4))
+        if int(self.settings.get("orca_auto_rebalance_enabled", 0)):
+            self.orca_auto_switch.select()
+        self.orca_hot_wallet_label = ctk.CTkLabel(
+            hot_row,
+            text="Hot wallet: not set up",
+            justify="left",
+            anchor="w",
+            text_color=MUTED,
+        )
+        self.orca_hot_wallet_label.pack(fill="x", padx=10, pady=(0, 8))
+
+        row = ctk.CTkFrame(header, fg_color="transparent")
+        row.pack(fill="x", padx=12, pady=(0, 8))
+
+        ctk.CTkButton(row, text="Refresh Orca Data", command=self._refresh_orca_band).pack(side="left")
+        self.orca_create_button = ctk.CTkButton(
+            row,
+            text="Create Orca Band",
+            command=self._create_orca_band,
+            fg_color="#166534",
+        )
+        self.orca_create_button.pack(side="left", padx=8)
+        self.orca_status_label = ctk.CTkLabel(row, text="Not loaded yet", anchor="w")
+        self.orca_status_label.pack(side="left", padx=12)
+
+        amount_row = ctk.CTkFrame(header, fg_color="transparent")
+        amount_row.pack(fill="x", padx=12, pady=(0, 12))
+        ctk.CTkLabel(amount_row, text="SOL to use (0 = auto):").pack(side="left", padx=(0, 8))
+        self.orca_sol_deposit_entry = ctk.CTkEntry(amount_row, width=120)
+        self.orca_sol_deposit_entry.insert(0, str(self.settings.get("orca_sol_deposit", 0) or 0))
+        self.orca_sol_deposit_entry.pack(side="left")
+
+        self.orca_summary_label = ctk.CTkLabel(
+            header,
+            text="Pool: — | Wallet: —",
+            justify="left",
+            anchor="w",
+        )
+        self.orca_summary_label.pack(fill="x", padx=12, pady=(0, 8))
+
+        costs = ctk.CTkFrame(self.orca_tab, fg_color=CARD_BG)
+        costs.pack(fill="x", padx=8, pady=(0, 8))
+        cost_head = ctk.CTkFrame(costs, fg_color="transparent")
+        cost_head.pack(fill="x", padx=12, pady=(10, 2))
+        ctk.CTkLabel(
+            cost_head,
+            text="Rebalance Costs",
+            font=ctk.CTkFont(size=15, weight="bold"),
+        ).pack(side="left")
+        ctk.CTkButton(
+            cost_head, text="Refresh", width=80, command=self._refresh_cost_panel
+        ).pack(side="right")
+        self.orca_cost_summary = ctk.CTkLabel(
+            costs,
+            text="No rebalances recorded yet.",
+            justify="left",
+            anchor="w",
+        )
+        self.orca_cost_summary.pack(fill="x", padx=12, pady=(0, 4))
+        self.orca_cost_box = ctk.CTkTextbox(
+            costs, wrap="none", height=150, font=ctk.CTkFont(family="Courier New", size=12)
+        )
+        self.orca_cost_box.pack(fill="x", padx=12, pady=(0, 10))
+        self.orca_cost_box.configure(state="disabled")
+
+        self.orca_detail = ctk.CTkTextbox(self.orca_tab, wrap="word", height=320)
+        self.orca_detail.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.orca_detail.insert(
+            "1.0",
+            "1) Generate or import a hot wallet, unlock with password, fund it with ~$500 SOL.\n"
+            "2) Enable auto-rebalance and leave this app open.\n"
+            "3) Refresh Orca Data uses the hot wallet. Create Orca Band uses local signing when unlocked.\n",
+        )
+        self.orca_detail.configure(state="disabled")
+        self._sync_hot_wallet_ui()
+        self._refresh_cost_panel()
+
+    def _build_settings_tab(self) -> None:
+        form = ctk.CTkScrollableFrame(self.settings_tab, label_text="Dashboard Settings")
+        form.pack(fill="both", expand=True, padx=8, pady=8)
+
+        self.setting_entries: dict[str, ctk.CTkEntry] = {}
+        fields = [
+            ("wallet", "Default Wallet", "text"),
+            ("reown_project_id", "Reown / WalletConnect Project ID", "text"),
+            ("band_width_pct", "Preferred Band Width %", "number"),
+            ("rebalance_edge_pct", "Rebalance Edge Threshold %", "number"),
+            ("jupiter_slippage_bps", "Jupiter Slippage (bps)", "number"),
+            ("auto_refresh_seconds", "Auto-Refresh Interval (sec)", "number"),
+            ("estimate_rebalance_cost_usd", "Est. Rebalance Cost (USD)", "number"),
+            ("estimate_swap_cost_usd", "Est. Swap Cost (USD)", "number"),
+            ("rpc_url", "Solana RPC URL", "text"),
+            ("kamino_api_key", "Kamino API Key (optional)", "text"),
+            ("jupiter_api_key", "Jupiter API Key (optional)", "text"),
+            ("birdeye_api_key", "Birdeye API Key (optional)", "text"),
+            ("proxy_url", "Proxy URL (optional — Nord SOCKS5)", "text"),
+            ("swap_router_types", "Swap Routers (Kamino KSwap, comma-separated)", "text"),
+            ("swap_compare_mode", "Swap Rank Mode (best_output or lowest_fees)", "text"),
+            ("skr_mint", "SKR Token Mint (Seeker)", "text"),
+            ("skr_balance", "SKR Balance (manual fallback)", "number"),
+            ("skr_staked", "SKR Staked (manual fallback)", "number"),
+            ("skr_staking_apy_pct", "SKR Staking APY % (manual fallback)", "number"),
+            ("ai_provider", "AI Provider (off, openai, xai, openrouter)", "text"),
+            ("ai_api_key", "AI API Key (optional)", "text"),
+            ("ai_base_url", "AI Base URL (optional override)", "text"),
+            ("ai_model", "AI Model (optional override)", "text"),
+            ("rotation_pilot_usd", "Rotation Pilot $ per Tranche", "number"),
+            ("rotation_tranche_pct", "Rotation Max % of Remaining SKR", "number"),
+            ("rotation_min_hours_between", "Min Hours Between Tranches", "number"),
+            ("rotation_min_recovery_pct", "Min % Bounce From Low to Sell", "number"),
+            ("rotation_pause_below_usd", "Pause Sells Below SKR Price ($)", "number"),
+            ("rotation_take_profit_usd", "Take Profit SKR Price ($, 0=off)", "number"),
+            ("rotation_monitor_seconds", "SKR Price Monitor Interval (sec)", "number"),
+            ("target_kamino_strategy", "Target Kamino Vault (strategy address)", "text"),
+            ("orca_sol_usdc_pool", "Orca SOL/USDC Pool Address", "text"),
+            ("orca_sol_deposit", "Default SOL Deposit (0 = auto)", "number"),
+            ("orca_auto_rebalance_seconds", "Orca Auto-Rebalance Interval (sec)", "number"),
+            ("orca_auto_min_hours_between", "Min Hours Between Auto Actions", "number"),
+            ("orca_auto_live", "Auto-Rebalance Live (1=sign/broadcast, 0=dry-run)", "number"),
+            ("max_auto_trade_usd", "Max Auto Trade $ (per-action cap)", "number"),
+            ("broadcast_skip_preflight", "Skip Preflight Sim (0=safer, 1=force)", "number"),
+            ("orca_auto_route_best_dex", "Route Swaps via Best DEX (1=on)", "number"),
+            ("ta_range_enabled", "AI/TA Band Sizing (1=on, 0=fixed width)", "number"),
+            ("ta_lookback_days", "TA Lookback (days)", "number"),
+            ("ta_vol_multiplier", "TA Volatility Multiplier", "number"),
+            ("ta_band_min_pct", "TA Band Min Width %", "number"),
+            ("ta_band_max_pct", "TA Band Max Width %", "number"),
+            ("skr_auto_deploy_to_band", "Auto Sell SKR → Deploy to Band (1=on)", "number"),
+        ]
+        for key, label, _field_type in fields:
+            ctk.CTkLabel(form, text=label, anchor="w").pack(fill="x", padx=8, pady=(10, 2))
+            entry = ctk.CTkEntry(form)
+            entry.insert(0, str(self.settings.get(key, "")))
+            entry.pack(fill="x", padx=8, pady=(0, 4))
+            self.setting_entries[key] = entry
+
+        ctk.CTkLabel(form, text="Preferred Strategy Types", anchor="w").pack(
+            fill="x", padx=8, pady=(10, 2)
+        )
+        self.strategy_types_var = tk.StringVar(
+            value=",".join(self.settings.get("preferred_strategy_types", []))
+        )
+        ctk.CTkEntry(form, textvariable=self.strategy_types_var).pack(fill="x", padx=8, pady=(0, 4))
+
+        ctk.CTkLabel(form, text="Theme", anchor="w").pack(fill="x", padx=8, pady=(10, 2))
+        self.theme_menu = ctk.CTkOptionMenu(form, values=["dark", "light", "system"])
+        self.theme_menu.set(self.settings.get("theme", "dark"))
+        self.theme_menu.pack(fill="x", padx=8, pady=(0, 8))
+
+        wallet_frame = ctk.CTkFrame(form, fg_color=CARD_BG, corner_radius=10)
+        wallet_frame.pack(fill="x", padx=8, pady=(12, 8))
+        ctk.CTkLabel(
+            wallet_frame,
+            text="Wallet Connect (live trades)",
+            font=ctk.CTkFont(weight="bold"),
+            anchor="w",
+        ).pack(fill="x", padx=12, pady=(12, 4))
+        ctk.CTkLabel(
+            wallet_frame,
+            text=(
+                "Jupiter Wallet and Phantom connect without any Project ID — click Connect in the header. "
+                "Optional: get a free Project ID at https://dashboard.reown.com only if you want "
+                "WalletConnect QR (mobile wallets). Orca band creation uses the same bridge to sign."
+            ),
+            justify="left",
+            anchor="w",
+            wraplength=760,
+            text_color=MUTED,
+        ).pack(fill="x", padx=12, pady=(0, 12))
+
+        vpn_frame = ctk.CTkFrame(form, fg_color=CARD_BG, corner_radius=10)
+        vpn_frame.pack(fill="x", padx=8, pady=(8, 8))
+        ctk.CTkLabel(
+            vpn_frame,
+            text="Kamino + Nord VPN",
+            font=ctk.CTkFont(weight="bold"),
+            anchor="w",
+        ).pack(fill="x", padx=12, pady=(12, 4))
+        ctk.CTkLabel(
+            vpn_frame,
+            text=(
+                "Kamino API is geo-blocked in some regions. Connect Nord VPN before "
+                "launching or refreshing the dashboard. The app uses your system VPN "
+                "tunnel automatically — no extra config needed for normal Nord use."
+            ),
+            justify="left",
+            anchor="w",
+            wraplength=760,
+        ).pack(fill="x", padx=12, pady=(0, 4))
+        ctk.CTkLabel(
+            vpn_frame,
+            text=NORD_PROXY_HINT,
+            text_color=MUTED,
+            justify="left",
+            anchor="w",
+            wraplength=760,
+        ).pack(fill="x", padx=12, pady=(0, 8))
+
+        vpn_actions = ctk.CTkFrame(vpn_frame, fg_color="transparent")
+        vpn_actions.pack(fill="x", padx=12, pady=(0, 8))
+        ctk.CTkButton(
+            vpn_actions,
+            text="Test Kamino Connection",
+            command=self._test_kamino_connection,
+            width=180,
+        ).pack(side="left")
+        self.kamino_test_label = ctk.CTkLabel(
+            vpn_actions,
+            text="Not tested yet.",
+            text_color=MUTED,
+            anchor="w",
+        )
+        self.kamino_test_label.pack(side="left", padx=12)
+
+        sources_frame = ctk.CTkFrame(form, fg_color=CARD_BG, corner_radius=10)
+        sources_frame.pack(fill="x", padx=8, pady=(8, 8))
+        ctk.CTkLabel(
+            sources_frame,
+            text="Active Data Sources",
+            font=ctk.CTkFont(weight="bold"),
+            anchor="w",
+        ).pack(fill="x", padx=12, pady=(12, 4))
+        ctk.CTkLabel(
+            sources_frame,
+            text=(
+                "Uncheck sources you want to skip when off VPN or to reduce API calls. "
+                "Kamino sources need Nord VPN in blocked regions."
+            ),
+            justify="left",
+            anchor="w",
+            wraplength=760,
+            text_color=MUTED,
+        ).pack(fill="x", padx=12, pady=(0, 8))
+
+        enabled = merge_enabled_sources(self.settings)
+        self.source_vars: dict[str, tk.BooleanVar] = {}
+        for source_id, meta in DATA_SOURCES.items():
+            row = ctk.CTkFrame(sources_frame, fg_color="transparent")
+            row.pack(fill="x", padx=12, pady=2)
+            var = tk.BooleanVar(value=enabled.get(source_id, True))
+            self.source_vars[source_id] = var
+            vpn_tag = " (VPN)" if meta.get("vpn_required") else ""
+            ctk.CTkCheckBox(
+                row,
+                text=f"{meta['label']}{vpn_tag}",
+                variable=var,
+                command=self._on_source_toggle,
+            ).pack(side="left")
+            ctk.CTkLabel(
+                row,
+                text=meta.get("description", ""),
+                text_color=MUTED,
+                anchor="w",
+            ).pack(side="left", padx=(12, 0))
+
+        source_actions = ctk.CTkFrame(sources_frame, fg_color="transparent")
+        source_actions.pack(fill="x", padx=12, pady=(8, 12))
+        ctk.CTkButton(
+            source_actions,
+            text="Disable VPN-only sources",
+            width=200,
+            command=self._disable_vpn_only_sources,
+        ).pack(side="left")
+        ctk.CTkButton(
+            source_actions,
+            text="Enable all sources",
+            width=160,
+            command=self._enable_all_sources,
+        ).pack(side="left", padx=8)
+        self.sources_status_label = ctk.CTkLabel(
+            source_actions,
+            text=self._active_sources_summary(),
+            text_color=MUTED,
+            anchor="w",
+        )
+        self.sources_status_label.pack(side="left", padx=8)
+
+        ctk.CTkButton(form, text="Save Settings", command=self._save_settings).pack(
+            anchor="w", padx=8, pady=16
+        )
+
+        ctk.CTkLabel(
+            form,
+            text=f"Settings file: {app_data_dir() / 'settings.json'}",
+            text_color=MUTED,
+            anchor="w",
+        ).pack(fill="x", padx=8, pady=8)
+
+    def _apply_wallet_from_settings(self) -> None:
+        wallet = self.wallet_service.get_pubkey() or self.settings.get("wallet", "")
+        if wallet:
+            self.wallet_entry.delete(0, "end")
+            self.wallet_entry.insert(0, wallet)
+
+    def _sync_wallet_ui(self) -> None:
+        connected = self.wallet_service.is_connected()
+        if connected:
+            self.connect_wallet_button.pack_forget()
+            self.disconnect_wallet_button.pack(side="left", padx=(0, 6), before=self.vpn_button)
+            name = self.wallet_service.get_wallet_name() or "Wallet"
+            short = self._short_pubkey(self.wallet_service.get_pubkey())
+            self.connect_wallet_button.configure(text="Connected")
+        else:
+            self.disconnect_wallet_button.pack_forget()
+            self.connect_wallet_button.pack(side="left", padx=(0, 6), before=self.vpn_button)
+            self.connect_wallet_button.configure(text="Connect")
+            name = ""
+            short = ""
+        if connected and short:
+            self.status_label.configure(
+                text=f"Wallet connected ({name}): {short}",
+                text_color=SUCCESS,
+            )
+
+    @staticmethod
+    def _short_pubkey(pubkey: str) -> str:
+        pubkey = pubkey.strip()
+        if len(pubkey) <= 12:
+            return pubkey
+        return f"{pubkey[:4]}…{pubkey[-4:]}"
+
+    def _connect_wallet(self) -> None:
+        draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings
+        self.wallet_service.refresh_settings(draft)
+        started, message = self.wallet_service.start_connect_flow()
+        if not started:
+            messagebox.showwarning("Wallet Connect", message)
+            return
+
+        self.status_label.configure(
+            text="Browser opened — approve wallet connect, then return here.",
+            text_color=WARNING,
+        )
+        self._wallet_poll_deadline = datetime.now(timezone.utc) + timedelta(minutes=3)
+        self._schedule_wallet_poll()
+
+    def _schedule_wallet_poll(self) -> None:
+        if self._wallet_poll_job:
+            self.after_cancel(self._wallet_poll_job)
+            self._wallet_poll_job = None
+        self._wallet_poll_job = self.after(1000, self._wallet_poll_tick)
+
+    def _wallet_poll_tick(self) -> None:
+        session = self.wallet_service._load_session()
+        pubkey = str(session.get("pubkey", "")).strip()
+        if pubkey:
+            self.wallet_service._session = session
+            self.wallet_entry.delete(0, "end")
+            self.wallet_entry.insert(0, pubkey)
+            self.settings["wallet"] = pubkey
+            self.settings["wallet_name"] = session.get("wallet_name", "")
+            save_settings(self.settings)
+            self._sync_wallet_ui()
+            messagebox.showinfo(
+                "Wallet Connected",
+                f"Connected {session.get('wallet_name', 'wallet')}.\n\n{pubkey}",
+            )
+            return
+
+        if self._wallet_poll_deadline and datetime.now(timezone.utc) < self._wallet_poll_deadline:
+            self._schedule_wallet_poll()
+            return
+
+        self.wallet_service.stop_server()
+        self.status_label.configure(
+            text="Wallet connect timed out — try Connect again.",
+            text_color=MUTED,
+        )
+
+    def _disconnect_wallet(self) -> None:
+        self.wallet_service.disconnect()
+        self.settings["wallet_name"] = ""
+        save_settings(self.settings)
+        self._sync_wallet_ui()
+        self.status_label.configure(text="Wallet disconnected.", text_color=MUTED)
+
+    def _save_settings(self) -> None:
+        updated = self.settings.copy()
+        for key, entry in self.setting_entries.items():
+            value = entry.get().strip()
+            if key in {
+                "band_width_pct",
+                "rebalance_edge_pct",
+                "jupiter_slippage_bps",
+                "auto_refresh_seconds",
+                "estimate_rebalance_cost_usd",
+                "estimate_swap_cost_usd",
+                "skr_balance",
+                "skr_staked",
+                "skr_staking_apy_pct",
+                "rotation_pilot_usd",
+                "rotation_tranche_pct",
+                "rotation_min_hours_between",
+                "rotation_min_recovery_pct",
+                "rotation_pause_below_usd",
+                "rotation_take_profit_usd",
+                "rotation_monitor_seconds",
+                "orca_sol_deposit",
+                "orca_auto_rebalance_seconds",
+                "orca_auto_min_hours_between",
+                "orca_auto_live",
+                "max_auto_trade_usd",
+                "broadcast_skip_preflight",
+                "orca_auto_route_best_dex",
+                "ta_range_enabled",
+                "ta_lookback_days",
+                "ta_vol_multiplier",
+                "ta_band_min_pct",
+                "ta_band_max_pct",
+                "skr_auto_deploy_to_band",
+            }:
+                try:
+                    updated[key] = float(value) if "." in value else int(value)
+                except ValueError:
+                    updated[key] = self.settings.get(key)
+            else:
+                updated[key] = value
+
+        strategy_types = [
+            item.strip().upper()
+            for item in self.strategy_types_var.get().split(",")
+            if item.strip()
+        ]
+        updated["preferred_strategy_types"] = strategy_types or updated["preferred_strategy_types"]
+        updated["theme"] = self.theme_menu.get()
+        updated["risk_profile"] = self.risk_profile_menu.get()
+        updated["enabled_sources"] = {
+            source_id: bool(var.get()) for source_id, var in self.source_vars.items()
+        }
+        if "skr_balance" in updated:
+            try:
+                updated["skr_balance"] = float(updated["skr_balance"])
+            except (TypeError, ValueError):
+                updated["skr_balance"] = self.settings.get("skr_balance", 0)
+
+        save_settings(updated)
+        self.settings = updated
+        self.portfolio_service.refresh_settings(updated)
+        self.swap_service.refresh_settings(updated)
+        self.advisor_service.refresh_settings(updated)
+        self.rotation_service.refresh_settings(updated)
+        self.staking_service.refresh_settings(updated)
+        self.wallet_service.refresh_settings(updated)
+        self.orca_service.refresh_settings(updated)
+        self.orca_opener.refresh_settings(updated)
+        self.orca_auto.refresh_settings(updated)
+        ctk.set_appearance_mode(updated.get("theme", "dark"))
+        self._schedule_auto_refresh()
+        self._schedule_rotation_monitor()
+        self._schedule_orca_auto_rebalance()
+        messagebox.showinfo("Settings", "Settings saved.")
+
+    def refresh_data(self) -> None:
+        if self._refreshing:
+            return
+        wallet = self.wallet_entry.get().strip()
+        if not wallet:
+            messagebox.showwarning("Wallet Required", "Enter a Solana wallet public key.")
+            return
+
+        self._refreshing = True
+        self.refresh_button.configure(state="disabled")
+        self.status_label.configure(text="Refreshing portfolio data...", text_color=WARNING)
+
+        def worker() -> None:
+            try:
+                summary = self.portfolio_service.fetch_portfolio(wallet)
+                self.after(0, lambda: self._on_refresh_complete(summary, None))
+            except Exception as exc:
+                logger.exception("Refresh failed")
+                self.after(0, lambda: self._on_refresh_complete(None, exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_refresh_complete(self, summary: PortfolioSummary | None, error: Exception | None) -> None:
+        self._refreshing = False
+        self.refresh_button.configure(state="normal")
+
+        if error:
+            self.status_label.configure(
+                text=f"Refresh failed: {error}",
+                text_color=DANGER,
+            )
+            return
+
+        assert summary is not None
+        self.portfolio = summary
+        self._update_overview(summary)
+        self._update_positions_table(summary.positions)
+        self._update_metrics_tab(summary)
+        status = f"Updated {summary.fetched_at} — {len(summary.positions)} position(s)"
+        if summary.errors:
+            status += f" — {len(summary.errors)} warning(s)"
+        self.status_label.configure(text=status, text_color=SUCCESS)
+
+    def _update_overview(self, summary: PortfolioSummary) -> None:
+        self.card_labels["total_value"].configure(text=f"${summary.total_value_usd:,.2f}")
+        self.card_labels["total_fees"].configure(text=f"${summary.total_fees_usd:,.2f}")
+        self.card_labels["avg_apr"].configure(text=f"{summary.average_apr:.2f}%")
+        self.card_labels["in_range"].configure(text=f"{summary.in_range_pct:.1f}%")
+        pnl_color = SUCCESS if summary.total_pnl_usd >= 0 else DANGER
+        self.card_labels["total_pnl"].configure(
+            text=f"${summary.total_pnl_usd:,.2f}",
+            text_color=pnl_color,
+        )
+        self.card_labels["positions_count"].configure(text=str(len(summary.positions)))
+
+        self.overview_errors.configure(state="normal")
+        self.overview_errors.delete("1.0", "end")
+        if summary.errors:
+            self.overview_errors.insert("end", "\n".join(summary.errors))
+        self.overview_errors.configure(state="disabled")
+
+        for child in self.overview_positions_frame.winfo_children():
+            child.destroy()
+
+        if not summary.positions:
+            ctk.CTkLabel(
+                self.overview_positions_frame,
+                text="No Kamino positions detected.",
+                text_color=MUTED,
+            ).pack(anchor="w", padx=8, pady=8)
+            return
+
+        for position in summary.positions[:6]:
+            status = "IN" if position.in_range else "OUT"
+            color = SUCCESS if position.in_range else DANGER
+            text = (
+                f"{position.pair}  |  ${position.current_value_usd:,.2f}  |  "
+                f"Fees ${position.fees_harvested_usd:,.2f}  |  "
+                f"Range {position.lower_price:.4f}–{position.upper_price:.4f}  |  "
+                f"{status}"
+            )
+            ctk.CTkLabel(
+                self.overview_positions_frame,
+                text=text,
+                text_color=color if not position.in_range else "white",
+                anchor="w",
+            ).pack(fill="x", padx=8, pady=4)
+
+    def _update_positions_table(self, positions: list[Position]) -> None:
+        for item in self.positions_tree.get_children():
+            self.positions_tree.delete(item)
+
+        for position in positions:
+            in_range = f"Yes ({position.in_range_pct:.0f}%)" if position.in_range else "No"
+            self.positions_tree.insert(
+                "",
+                "end",
+                iid=position.strategy_address,
+                values=(
+                    position.pair,
+                    position.dex,
+                    f"{position.lower_price:.4f}",
+                    f"{position.upper_price:.4f}",
+                    f"{position.current_price:.4f}",
+                    in_range,
+                    f"${position.current_value_usd:,.2f}",
+                    f"${position.deposited_usd:,.2f}",
+                    f"${position.fees_harvested_usd:,.2f}",
+                    f"${position.pnl_usd:,.2f}",
+                    f"${position.il_estimate_usd:,.2f}",
+                ),
+            )
+
+    def _on_position_selected(self, _event: Any = None) -> None:
+        selected = self.positions_tree.selection()
+        if not selected or not self.portfolio:
+            return
+        address = selected[0]
+        position = next(
+            (p for p in self.portfolio.positions if p.strategy_address == address),
+            None,
+        )
+        if not position:
+            return
+        edge_pct = self.settings.get("rebalance_edge_pct", 5.0)
+        lower_edge = abs(position.current_price - position.lower_price) / position.current_price * 100
+        upper_edge = abs(position.upper_price - position.current_price) / position.current_price * 100
+        nearest_edge = min(lower_edge, upper_edge)
+        rebalance_hint = (
+            "Consider rebalance soon."
+            if nearest_edge <= edge_pct
+            else "Range looks comfortable."
+        )
+        detail = (
+            f"{position.pair} ({position.strategy_type}) — {position.dex}\n"
+            f"Strategy: {position.strategy_address}\n"
+            f"Shares: {position.shares:.6f} @ ${position.share_price:.4f}\n"
+            f"APR 7d: {position.apr_7d:.2f}%  |  7d in-range estimate: {position.in_range_pct:.1f}%\n"
+            f"Nearest edge: {nearest_edge:.2f}%  |  {rebalance_hint}"
+        )
+        self.position_detail_label.configure(text=detail)
+
+    def _update_metrics_tab(self, summary: PortfolioSummary) -> None:
+        total_fees = summary.total_fees_usd + summary.total_rewards_usd
+        rebalance_cost = self.settings.get("estimate_rebalance_cost_usd", 0.15)
+        swap_cost = self.settings.get("estimate_swap_cost_usd", 0.05)
+        estimated_costs = rebalance_cost * max(len(summary.positions), 1) + swap_cost
+        net = total_fees - estimated_costs
+        net_color = SUCCESS if net >= 0 else DANGER
+        self.fees_summary_label.configure(
+            text=(
+                f"Fees+Rewards: ${total_fees:,.2f}  |  "
+                f"Est. costs: ${estimated_costs:,.2f}  |  "
+                f"Net: ${net:,.2f}"
+            ),
+            text_color=net_color,
+        )
+
+        pairs = [f"{p.pair} ({p.strategy_address[:6]}...)" for p in summary.positions]
+        if pairs:
+            self.metrics_position_menu.configure(values=pairs)
+            self.metrics_position_menu.set(pairs[0])
+            self._update_metrics_chart(pairs[0])
+        else:
+            self.metrics_position_menu.configure(values=["No positions"])
+            self.metrics_position_menu.set("No positions")
+            self._clear_chart("No chart data")
+
+    def _update_metrics_chart(self, selection: str) -> None:
+        if not self.portfolio or not self.portfolio.positions:
+            self._clear_chart("No positions to chart")
+            return
+
+        position = self.portfolio.positions[0]
+        for item in self.portfolio.positions:
+            label = f"{item.pair} ({item.strategy_address[:6]}...)"
+            if label == selection:
+                position = item
+                break
+
+        try:
+            history = self.portfolio_service.kamino.range_history(
+                position.strategy_address, period="7d"
+            )
+        except Exception as exc:
+            self._clear_chart(f"Failed to load range history: {exc}")
+            return
+
+        if not history:
+            self._clear_chart("No range history returned")
+            return
+
+        dates = [point.get("date", "") for point in history]
+        prices = [float(point.get("poolPrice") or point.get("oraclePrice") or 0) for point in history]
+        lowers = [float(point.get("priceLower") or position.lower_price) for point in history]
+        uppers = [float(point.get("priceUpper") or position.upper_price) for point in history]
+
+        self.ax.clear()
+        self._style_chart_axes()
+        x = list(range(len(dates)))
+        self.ax.plot(x, prices, color=ACCENT, linewidth=2, label="Pool Price")
+        self.ax.fill_between(x, lowers, uppers, color=SUCCESS, alpha=0.18, label="Range")
+        self.ax.plot(x, lowers, color=SUCCESS, linestyle="--", linewidth=1)
+        self.ax.plot(x, uppers, color=SUCCESS, linestyle="--", linewidth=1)
+        tick_step = max(1, len(dates) // 6)
+        tick_labels = [dates[i][5:10] if dates[i] else "" for i in range(0, len(dates), tick_step)]
+        tick_positions = list(range(0, len(dates), tick_step))
+        self.ax.set_xticks(tick_positions)
+        self.ax.set_xticklabels(tick_labels)
+        self.ax.set_title(f"{position.pair} — 7d Price vs Range", color="white")
+        self.ax.set_ylabel("Price", color=MUTED)
+        self.ax.legend(loc="upper left", facecolor=CARD_BG, edgecolor=CARD_BG, labelcolor="white")
+        self.figure.tight_layout()
+        self.chart_canvas.draw()
+
+    def _style_chart_axes(self) -> None:
+        self.ax.set_facecolor(CARD_BG)
+        self.ax.tick_params(colors=MUTED)
+        for spine in self.ax.spines.values():
+            spine.set_color("#334155")
+
+    def _clear_chart(self, message: str) -> None:
+        self.ax.clear()
+        self._style_chart_axes()
+        self.ax.text(
+            0.5,
+            0.5,
+            message,
+            ha="center",
+            va="center",
+            transform=self.ax.transAxes,
+            color=MUTED,
+        )
+        self.chart_canvas.draw()
+
+    def _fetch_swap_comparison(self) -> None:
+        try:
+            amount_value = float(self.swap_amount_entry.get().strip() or "1")
+        except ValueError:
+            messagebox.showwarning("Invalid Amount", "Enter a numeric amount.")
+            return
+
+        direction = self.swap_direction.get()
+        slippage = int(self.settings.get("jupiter_slippage_bps", 50))
+        if direction.startswith("SOL"):
+            input_mint, output_mint = SOL_MINT, USDC_MINT
+            amount = str(int(amount_value * 1_000_000_000))
+            label = f"{amount_value} SOL → USDC"
+        else:
+            input_mint, output_mint = USDC_MINT, SOL_MINT
+            amount = str(int(amount_value * 1_000_000))
+            label = f"{amount_value} USDC → SOL"
+
+        self.swap_recommendation_label.configure(
+            text=f"Fetching live quotes for {label}...",
+            text_color=WARNING,
+        )
+        draft = self._settings_from_form()
+        self.swap_service.refresh_settings(draft)
+
+        def worker() -> None:
+            try:
+                comparison = self.swap_service.compare(
+                    input_mint=input_mint,
+                    output_mint=output_mint,
+                    amount_lamports=amount,
+                    slippage_bps=slippage,
+                    taker=self.wallet_entry.get().strip() or None,
+                )
+                self.after(0, lambda: self._show_swap_comparison(comparison, None))
+            except Exception as exc:
+                self.after(0, lambda: self._show_swap_comparison(None, exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_swap_comparison(
+        self,
+        comparison: SwapComparisonResult | None,
+        error: Exception | None,
+    ) -> None:
+        for item in self.swap_tree.get_children():
+            self.swap_tree.delete(item)
+
+        if error or comparison is None:
+            self.swap_recommendation_label.configure(
+                text=f"Swap comparison failed: {error}",
+                text_color=DANGER,
+            )
+            return
+
+        if not comparison.quotes:
+            extra = f" Errors: {'; '.join(comparison.errors)}" if comparison.errors else ""
+            self.swap_recommendation_label.configure(
+                text=f"No quotes returned.{extra} Connect Nord VPN for Kamino routers.",
+                text_color=WARNING,
+            )
+            return
+
+        _, output_decimals = (
+            (comparison.output_symbol, 6)
+            if comparison.output_symbol == "USDC"
+            else (comparison.output_symbol, 9)
+        )
+
+        for index, quote in enumerate(comparison.quotes, start=1):
+            min_out = self._format_token_amount(quote.out_amount_guaranteed, output_decimals)
+            tag = "best" if quote.is_best else ""
+            self.swap_tree.insert(
+                "",
+                "end",
+                tags=(tag,),
+                values=(
+                    index,
+                    quote.provider,
+                    quote.venue,
+                    quote.out_display,
+                    min_out,
+                    f"{quote.price_impact_pct:.3f}",
+                    f"{quote.fee_bps:.1f}" if quote.fee_bps else "—",
+                    quote.route_detail,
+                ),
+            )
+
+        self.swap_tree.tag_configure("best", background="#1e3a5f", foreground="#93c5fd")
+        self.swap_recommendation_label.configure(
+            text=comparison.recommendation,
+            text_color=SUCCESS,
+        )
+
+    @staticmethod
+    def _format_token_amount(amount: int, decimals: int) -> str:
+        value = amount / (10**decimals)
+        return f"{value:,.6f}".rstrip("0").rstrip(".")
+
+    def _generate_advisor_guidance(self) -> None:
+        wallet = self.wallet_entry.get().strip()
+        self.settings["risk_profile"] = self.risk_profile_menu.get()
+        draft = self._settings_from_form()
+        draft["risk_profile"] = self.risk_profile_menu.get()
+        self.advisor_service.refresh_settings(draft)
+
+        self.advisor_status_label.configure(text="Analyzing portfolio + SKR...", text_color=WARNING)
+        self.advisor_text.configure(state="normal")
+        self.advisor_text.delete("1.0", "end")
+        self.advisor_text.insert("1.0", "Building guidance from live data...")
+        self.advisor_text.configure(state="disabled")
+
+        def worker() -> None:
+            try:
+                ctx = self.advisor_service.build_context(wallet, self.portfolio)
+                report = self.advisor_service.generate_report(ctx, use_llm=True)
+                self.after(0, lambda: self._show_advisor_report(report, None))
+            except Exception as exc:
+                self.after(0, lambda: self._show_advisor_report(None, exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_advisor_report(self, report: Any, error: Exception | None) -> None:
+        self.advisor_text.configure(state="normal")
+        self.advisor_text.delete("1.0", "end")
+        if error or report is None:
+            self.advisor_text.insert("1.0", f"Guidance failed: {error}")
+            self.advisor_status_label.configure(text="Failed", text_color=DANGER)
+        else:
+            sections = [
+                ("═══ SUMMARY ═══", report.summary),
+                ("═══ SKR ROTATION PLAN ═══", report.skr_rotation),
+                ("═══ CLMM GUIDANCE ═══", report.clmm_guidance),
+                ("═══ SWAP ROUTING ═══", report.swap_guidance),
+                ("═══ ACTION ITEMS ═══", "\n".join(f"  • {item}" for item in report.action_items)),
+            ]
+            if report.llm_narrative:
+                sections.append(("═══ AI NARRATIVE ═══", report.llm_narrative))
+            sections.append(("═══ RISKS ═══", report.risks))
+            body = "\n\n".join(f"{title}\n{content}" for title, content in sections)
+            self.advisor_text.insert("1.0", body)
+            llm_note = " + AI" if report.used_llm else " (rules-based; add API key for AI narrative)"
+            self.advisor_status_label.configure(
+                text=f"Updated {report.generated_at}{llm_note}",
+                text_color=SUCCESS,
+            )
+        self.advisor_text.configure(state="disabled")
+
+    def _active_sources_summary(self) -> str:
+        enabled = merge_enabled_sources(self._current_enabled_sources())
+        active = [DATA_SOURCES[key]["label"] for key in DATA_SOURCES if enabled.get(key)]
+        if not active:
+            return "No sources enabled."
+        return f"{len(active)} active: {', '.join(active)}"
+
+    def _current_enabled_sources(self) -> dict[str, Any]:
+        if hasattr(self, "source_vars") and self.source_vars:
+            return {source_id: bool(var.get()) for source_id, var in self.source_vars.items()}
+        return merge_enabled_sources(self.settings)
+
+    def _on_source_toggle(self) -> None:
+        if hasattr(self, "sources_status_label"):
+            self.sources_status_label.configure(text=self._active_sources_summary())
+
+    def _disable_vpn_only_sources(self) -> None:
+        for source_id in vpn_only_source_ids():
+            if source_id in self.source_vars:
+                self.source_vars[source_id].set(False)
+        self._on_source_toggle()
+
+    def _enable_all_sources(self) -> None:
+        for var in self.source_vars.values():
+            var.set(True)
+        self._on_source_toggle()
+
+    def _set_vpn_indicator(self, active: bool | None, checking: bool = False) -> None:
+        if checking:
+            self.vpn_button.configure(
+                text="VPN …",
+                fg_color="#374151",
+                hover_color="#4b5563",
+            )
+            return
+        if active is True:
+            self.vpn_button.configure(
+                text="✓ VPN",
+                fg_color=SUCCESS,
+                hover_color="#16a34a",
+            )
+        elif active is False:
+            self.vpn_button.configure(
+                text="✗ VPN",
+                fg_color=DANGER,
+                hover_color="#dc2626",
+            )
+        else:
+            self.vpn_button.configure(
+                text="VPN ?",
+                fg_color="#374151",
+                hover_color="#4b5563",
+            )
+
+    def _check_vpn_status(self, update_status_bar: bool = True) -> None:
+        if self._vpn_checking:
+            return
+        self._vpn_checking = True
+        self._set_vpn_indicator(None, checking=True)
+        if update_status_bar:
+            self.status_label.configure(text="Checking VPN / Kamino reachability...", text_color=MUTED)
+
+        draft_settings = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings
+        self.portfolio_service.refresh_settings(draft_settings)
+
+        def worker() -> None:
+            ok, message = self.portfolio_service.test_kamino_connection()
+            self._vpn_active = ok
+
+            def finish() -> None:
+                self._vpn_checking = False
+                self._set_vpn_indicator(ok)
+                color = SUCCESS if ok else WARNING
+                if hasattr(self, "kamino_test_label"):
+                    self.kamino_test_label.configure(text=message, text_color=color)
+                if update_status_bar:
+                    prefix = "VPN active — Kamino reachable" if ok else "VPN inactive — Kamino blocked"
+                    self.status_label.configure(text=f"{prefix}: {message}", text_color=color)
+
+            self.after(0, finish)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _check_kamino_on_startup(self) -> None:
+        self._check_vpn_status(update_status_bar=True)
+
+    def _settings_from_form(self) -> dict[str, Any]:
+        draft = self.settings.copy()
+        for key, entry in self.setting_entries.items():
+            draft[key] = entry.get().strip()
+        return draft
+
+    def _test_kamino_connection(self) -> None:
+        self.kamino_test_label.configure(text="Testing Kamino API...", text_color=WARNING)
+        draft_settings = self._settings_from_form()
+        self.portfolio_service.refresh_settings(draft_settings)
+        self.swap_service.refresh_settings(draft_settings)
+        self.advisor_service.refresh_settings(draft_settings)
+
+        def worker() -> None:
+            ok, message = self.portfolio_service.test_kamino_connection()
+            self._vpn_active = ok
+            color = SUCCESS if ok else DANGER
+
+            def finish() -> None:
+                self._set_vpn_indicator(ok)
+                self.kamino_test_label.configure(text=message, text_color=color)
+                if not ok:
+                    messagebox.showwarning(
+                        "Kamino Connection",
+                        f"{message}\n\n{KAMINO_VPN_HINT}\n\n"
+                        "Tip: use **Disable VPN-only sources** below to use Jupiter/DexScreener without VPN.",
+                    )
+
+            self.after(0, finish)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _schedule_auto_refresh(self) -> None:
+        if self._refresh_job:
+            self.after_cancel(self._refresh_job)
+            self._refresh_job = None
+        interval_ms = int(self.settings.get("auto_refresh_seconds", 300)) * 1000
+        if interval_ms > 0:
+            self._refresh_job = self.after(interval_ms, self._auto_refresh_tick)
+
+    def _auto_refresh_tick(self) -> None:
+        if self.wallet_entry.get().strip():
+            self.refresh_data()
+        self._schedule_auto_refresh()
+
+    def _schedule_rotation_monitor(self) -> None:
+        if self._rotation_job:
+            self.after_cancel(self._rotation_job)
+            self._rotation_job = None
+        if not int(self.settings.get("rotation_enabled", 1)):
+            return
+        interval_ms = int(self.settings.get("rotation_monitor_seconds", 300)) * 1000
+        if interval_ms > 0:
+            self._rotation_job = self.after(interval_ms, self._rotation_monitor_tick)
+
+    def _rotation_monitor_tick(self) -> None:
+        self._run_rotation_strategy(quiet=True)
+        self._schedule_rotation_monitor()
+
+    def _effective_skr_balance(self, draft: dict[str, Any], staking_snapshot: Any = None) -> float:
+        if staking_snapshot and staking_snapshot.staked_skr > 0:
+            return float(staking_snapshot.staked_skr) + float(staking_snapshot.liquid_skr or 0)
+        manual_staked = float(draft.get("skr_staked", 0) or 0)
+        if manual_staked > 0:
+            return manual_staked + float(draft.get("skr_balance", 0) or 0)
+        return float(draft.get("skr_balance", 0) or 0)
+
+    def _refresh_skr_staking(self) -> None:
+        self.staking_status_label.configure(text="Loading Guardian stake...", text_color=WARNING)
+        draft = self._settings_from_form()
+        self.staking_service.refresh_settings(draft)
+        wallet = draft.get("wallet", "").strip()
+
+        def worker() -> None:
+            try:
+                snapshot = self.staking_service.fetch_snapshot(wallet)
+                price = 0.0
+                tranche_skr = 0.0
+                tranche_usd = 0.0
+                rotation_signal = ""
+                if snapshot.staked_skr > 0 or snapshot.liquid_skr > 0:
+                    eval_hint = self.rotation_service.evaluate(self._effective_skr_balance(draft, snapshot))
+                    price = eval_hint.consensus_price_usd
+                    tranche_skr = eval_hint.tranche_skr
+                    tranche_usd = eval_hint.tranche_usd
+                    rotation_signal = eval_hint.signal
+                unstake_rec = self.staking_service.recommend_unstake(
+                    snapshot,
+                    price,
+                    rotation_tranche_skr=tranche_skr,
+                    rotation_tranche_usd=tranche_usd,
+                    rotation_signal=rotation_signal,
+                )
+                self.after(0, lambda: self._show_staking_snapshot(snapshot, unstake_rec, None))
+            except Exception as exc:
+                self.after(0, lambda: self._show_staking_snapshot(None, None, exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_staking_snapshot(self, snapshot: Any, unstake_rec: Any, error: Exception | None) -> None:
+        if error or snapshot is None:
+            self.staking_status_label.configure(
+                text=f"Staking error: {error}",
+                text_color=DANGER,
+            )
+            return
+
+        self._last_staking_snapshot = snapshot
+        self._last_unstake_rec = unstake_rec
+        source_note = "live API" if snapshot.source == "api" else "manual settings"
+        self.staking_status_label.configure(
+            text=f"{snapshot.guardian_name} | {snapshot.apy_pct:.1f}% APY ({source_note})",
+            text_color=SUCCESS if snapshot.source == "api" else WARNING,
+        )
+
+        reward_lines = ""
+        if snapshot.recent_rewards:
+            reward_lines = " | Recent: " + ", ".join(
+                f"{entry.date}: {entry.amount_skr:,.2f}" for entry in snapshot.recent_rewards[:3]
+            )
+
+        self.staking_summary_label.configure(
+            text=(
+                f"Staked {snapshot.staked_skr:,.2f} SKR | Liquid {snapshot.liquid_skr:,.2f} SKR | "
+                f"Est. annual {snapshot.estimated_annual_skr:,.0f} SKR | "
+                f"Total rewards {snapshot.total_rewards_skr:,.2f} SKR{reward_lines}"
+            ),
+        )
+
+        if unstake_rec:
+            body = "\n".join(
+                [
+                    "═══ UNSTAKE TO START MOVING ═══",
+                    unstake_rec.headline,
+                    unstake_rec.detail,
+                    unstake_rec.orca_note,
+                    "",
+                    f"Recommended unstake: {unstake_rec.recommended_unstake_skr:,.0f} SKR "
+                    f"(~${unstake_rec.recommended_unstake_usd:,.2f})",
+                    f"Keep staked: {unstake_rec.keep_staked_skr:,.0f} SKR",
+                    unstake_rec.opportunity_cost_note,
+                    "",
+                    "── Warnings ──",
+                    *unstake_rec.warnings,
+                    "",
+                    "── Steps ──",
+                    *unstake_rec.action_steps,
+                    "",
+                    f"Updated {snapshot.fetched_at}",
+                ]
+            )
+            self.strategy_detail.configure(state="normal")
+            self.strategy_detail.delete("1.0", "end")
+            self.strategy_detail.insert("1.0", body)
+            self.strategy_detail.configure(state="disabled")
+
+        if snapshot.errors:
+            self.staking_status_label.configure(
+                text=self.staking_status_label.cget("text") + " | " + "; ".join(snapshot.errors),
+                text_color=WARNING,
+            )
+
+    def _toggle_skr_auto_deploy(self) -> None:
+        enabled = bool(self.skr_auto_deploy_switch.get())
+        self.settings["skr_auto_deploy_to_band"] = 1 if enabled else 0
+        save_settings(self.settings)
+        self.orca_auto.refresh_settings(self.settings)
+
+    def _toggle_orca_live(self) -> None:
+        enabled = bool(self.orca_live_switch.get())
+        self.settings["orca_auto_live"] = 1 if enabled else 0
+        save_settings(self.settings)
+        self.orca_auto.refresh_settings(self.settings)
+        if hasattr(self, "_sync_hot_wallet_ui"):
+            self._sync_hot_wallet_ui()
+        if enabled:
+            messagebox.showwarning(
+                "Live Execution",
+                "Live mode ON — auto actions will sign and broadcast real transactions "
+                f"up to your ${float(self.settings.get('max_auto_trade_usd', 500)):,.0f} cap.",
+            )
+
+    def _save_skr_cost_basis(self) -> None:
+        def _num(entry: Any, fallback: float) -> float:
+            try:
+                return float(entry.get().strip())
+            except (ValueError, AttributeError):
+                return fallback
+        self.settings["skr_cost_basis_usd"] = _num(
+            self.skr_cost_basis_entry, float(self.settings.get("skr_cost_basis_usd", 0) or 0)
+        )
+        self.settings["skr_min_profit_pct"] = _num(
+            self.skr_min_profit_entry, float(self.settings.get("skr_min_profit_pct", 20) or 0)
+        )
+        save_settings(self.settings)
+        self.rotation_service.refresh_settings(self.settings)
+        self.orca_auto.refresh_settings(self.settings)
+        self._render_skr_chart()
+        if getattr(self, "_last_rotation_eval", None) is not None:
+            self.strategy_signal_label.configure(
+                text="Cost basis saved — re-run Strategy Check to re-evaluate.",
+                text_color=MUTED,
+            )
+
+    def _good_sell_price(self) -> float:
+        basis = float(self.settings.get("skr_cost_basis_usd", 0) or 0)
+        min_profit = float(self.settings.get("skr_min_profit_pct", 0) or 0)
+        take_profit = float(self.settings.get("rotation_take_profit_usd", 0) or 0)
+        thresholds = [v for v in (take_profit, basis * (1 + min_profit / 100) if basis > 0 else 0) if v > 0]
+        return min(thresholds) if thresholds else 0.0
+
+    def _render_skr_chart(self) -> None:
+        if not hasattr(self, "skr_ax"):
+            return
+        ax = self.skr_ax
+        ax.clear()
+        ax.set_facecolor("#111827")
+        state = load_rotation_state()
+        history = state.get("price_history", []) or []
+        prices = [float(p.get("price", 0) or 0) for p in history if float(p.get("price", 0) or 0) > 0]
+
+        if len(prices) >= 2:
+            ax.plot(range(len(prices)), prices, color="#38bdf8", linewidth=1.6, label="SKR price")
+        elif prices:
+            ax.axhline(prices[0], color="#38bdf8", linewidth=1.4, label="SKR price")
+        else:
+            ax.text(0.5, 0.5, "Run Strategy Check to build price history",
+                    ha="center", va="center", color="#9ca3af", transform=ax.transAxes)
+
+        basis = float(self.settings.get("skr_cost_basis_usd", 0) or 0)
+        pause = float(self.settings.get("rotation_pause_below_usd", 0) or 0)
+        rolling_low = float(state.get("rolling_low_usd", 0) or 0)
+        good_sell = self._good_sell_price()
+        ref_lines = [
+            (basis, "#f59e0b", f"Avg cost ${basis:.6f}"),
+            (good_sell, "#22c55e", f"Good sell ≥ ${good_sell:.6f}"),
+            (pause, "#ef4444", f"Pause floor ${pause:.6f}"),
+            (rolling_low, "#6b7280", f"Rolling low ${rolling_low:.6f}"),
+        ]
+        for value, color, label in ref_lines:
+            if value and value > 0:
+                style = "--" if color == "#6b7280" else "-"
+                ax.axhline(value, color=color, linewidth=1.1, linestyle=style, label=label)
+        if good_sell > 0 and prices:
+            top = max(max(prices), good_sell) * 1.02
+            ax.axhspan(good_sell, top, color="#22c55e", alpha=0.08)
+
+        ax.tick_params(colors="#9ca3af", labelsize=8)
+        for spine in ax.spines.values():
+            spine.set_color("#374151")
+        ax.set_ylabel("USD", color="#9ca3af", fontsize=8)
+        ax.legend(loc="upper left", fontsize=7, facecolor="#1f2937",
+                  edgecolor="#374151", labelcolor="#e5e7eb")
+        self.skr_figure.tight_layout()
+        self.skr_canvas.draw()
+
+    def _run_rotation_strategy(self, quiet: bool = False) -> None:
+        if not quiet:
+            self.strategy_signal_label.configure(text="Checking SKR price...", text_color=WARNING)
+        draft = self._settings_from_form()
+        self.rotation_service.refresh_settings(draft)
+        self.staking_service.refresh_settings(draft)
+
+        def worker() -> None:
+            try:
+                wallet = draft.get("wallet", "").strip()
+                staking_snapshot = self.staking_service.fetch_snapshot(wallet)
+                skr_balance = self._effective_skr_balance(draft, staking_snapshot)
+                evaluation = self.rotation_service.evaluate(skr_balance)
+                unstake_rec = self.staking_service.recommend_unstake(
+                    staking_snapshot,
+                    evaluation.consensus_price_usd,
+                    rotation_tranche_skr=evaluation.tranche_skr,
+                    rotation_tranche_usd=evaluation.tranche_usd,
+                    rotation_signal=evaluation.signal,
+                )
+                self.after(
+                    0,
+                    lambda: self._show_rotation_evaluation(
+                        evaluation, None, quiet, staking_snapshot, unstake_rec
+                    ),
+                )
+            except Exception as exc:
+                self.after(0, lambda: self._show_rotation_evaluation(None, exc, quiet))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_rotation_evaluation(
+        self,
+        evaluation: Any,
+        error: Exception | None,
+        quiet: bool,
+        staking_snapshot: Any = None,
+        unstake_rec: Any = None,
+    ) -> None:
+        if error or evaluation is None:
+            if not quiet:
+                self.strategy_signal_label.configure(text=f"Error: {error}", text_color=DANGER)
+            return
+
+        self._last_rotation_eval = evaluation
+        if staking_snapshot is not None:
+            self._last_staking_snapshot = staking_snapshot
+            self._last_unstake_rec = unstake_rec
+            source_note = "live API" if staking_snapshot.source == "api" else "manual settings"
+            self.staking_status_label.configure(
+                text=f"{staking_snapshot.guardian_name} | {staking_snapshot.apy_pct:.1f}% APY ({source_note})",
+                text_color=SUCCESS if staking_snapshot.source == "api" else WARNING,
+            )
+            self.staking_summary_label.configure(
+                text=(
+                    f"Staked {staking_snapshot.staked_skr:,.2f} SKR | Liquid {staking_snapshot.liquid_skr:,.2f} SKR | "
+                    f"Total position {staking_snapshot.staked_skr + staking_snapshot.liquid_skr:,.2f} SKR | "
+                    f"Est. annual {staking_snapshot.estimated_annual_skr:,.0f} SKR"
+                ),
+            )
+        colors = {
+            "SELL_TRANCHE": SUCCESS,
+            "HOLD": WARNING,
+            "PAUSE": DANGER,
+            "DONE": MUTED,
+        }
+        color = colors.get(evaluation.signal, "white")
+        self.strategy_signal_label.configure(
+            text=f"{evaluation.signal}: {evaluation.headline}",
+            text_color=color,
+        )
+
+        price_bits = [
+            f"{item['source']}: ${item['price']:.6f}"
+            + (f" ({item['change_24h']:+.1f}% 24h)" if item.get("change_24h") is not None else "")
+            for item in evaluation.prices
+        ]
+        self.strategy_price_label.configure(
+            text=f"Consensus ${evaluation.consensus_price_usd:.6f} | " + " | ".join(price_bits),
+        )
+        self._render_skr_chart()
+
+        vault = evaluation.vault
+        vault_text = (
+            f"{vault.pair} — {vault.strategy_address}\n"
+            f"TVL ${vault.tvl_usd:,.0f} | APR {vault.apr_7d:.1f}% | {vault.reason}"
+            if vault
+            else "No vault recommendation"
+        )
+
+        staking_lines: list[str] = []
+        if unstake_rec:
+            staking_lines = [
+                "═══ UNSTAKE TO START MOVING ═══",
+                unstake_rec.headline,
+                unstake_rec.detail,
+                unstake_rec.orca_note,
+                (
+                    f"Recommended unstake: {unstake_rec.recommended_unstake_skr:,.0f} SKR "
+                    f"(~${unstake_rec.recommended_unstake_usd:,.2f}) | "
+                    f"Keep staked: {unstake_rec.keep_staked_skr:,.0f} SKR"
+                ),
+                unstake_rec.opportunity_cost_note,
+                "",
+            ]
+
+        body = "\n".join(
+            [
+                *staking_lines,
+                "═══ ROTATION SIGNAL ═══",
+                evaluation.detail,
+                "",
+                f"Suggested tranche: {evaluation.tranche_skr:,.0f} SKR (~${evaluation.tranche_usd:,.2f})",
+                evaluation.state_summary,
+                "",
+                "── Swap routing ──",
+                evaluation.swap_note or "Run Metrics → Compare Live Quotes when tranche is ready.",
+                "",
+                "── Vault deployment ──",
+                vault_text,
+                "",
+                "── Action steps ──",
+                *evaluation.action_steps,
+                "",
+                f"Updated {evaluation.fetched_at}",
+            ]
+        )
+
+        self.strategy_detail.configure(state="normal")
+        self.strategy_detail.delete("1.0", "end")
+        self.strategy_detail.insert("1.0", body)
+        self.strategy_detail.configure(state="disabled")
+
+        if evaluation.signal == "SELL_TRANCHE" and not quiet:
+            messagebox.showinfo(
+                "SKR Tranche Ready",
+                f"{evaluation.headline}\n\n~{evaluation.tranche_skr:,.0f} SKR (~${evaluation.tranche_usd:,.2f})\n\n"
+                "Execute swap + vault deposit in your wallet, then Mark Tranche Done.",
+            )
+
+    def _mark_rotation_tranche(self) -> None:
+        if not self._last_rotation_eval:
+            messagebox.showwarning("No Strategy Run", "Run Strategy Check first.")
+            return
+        evaluation = self._last_rotation_eval
+        if evaluation.signal != "SELL_TRANCHE":
+            messagebox.showwarning(
+                "No Sell Signal",
+                f"Current signal is {evaluation.signal}. Only mark done after executing a tranche.",
+            )
+            return
+
+        vault_addr = evaluation.vault.strategy_address if evaluation.vault else ""
+        self.rotation_service.mark_tranche_executed(
+            skr_amount=evaluation.tranche_skr,
+            price_usd=evaluation.consensus_price_usd,
+            usdc_received=evaluation.tranche_usd,
+            vault_address=vault_addr,
+            notes=evaluation.swap_note,
+        )
+        messagebox.showinfo("Logged", "Tranche recorded. Running next strategy check...")
+        self._run_rotation_strategy()
+
+    def _prompt_hot_wallet_password(self, title: str) -> str:
+        dialog = ctk.CTkInputDialog(text="Enter hot wallet password:", title=title)
+        return str(dialog.get_input() or "").strip()
+
+    def _sync_hot_wallet_ui(self) -> None:
+        if not hasattr(self, "orca_hot_wallet_label"):
+            return
+        pubkey = self.hot_wallet.get_pubkey()
+        if not pubkey:
+            self.orca_hot_wallet_label.configure(
+                text="Hot wallet: not set up — generate or import, then fund with band SOL.",
+                text_color=MUTED,
+            )
+            return
+
+        lock_state = "UNLOCKED" if self.hot_wallet.is_unlocked() else "locked"
+        auto_on = int(self.settings.get("orca_auto_rebalance_enabled", 0))
+        state = load_orca_auto_state()
+        last = str(state.get("last_at", "")).strip() or "never"
+        last_action = str(state.get("last_action", "")).strip() or "—"
+        live_mode = "LIVE" if int(self.settings.get("orca_auto_live", 0)) else "dry-run"
+        cap = float(self.settings.get("max_auto_trade_usd", 500) or 0)
+        costs = rebalance_cost_summary()
+        self.orca_hot_wallet_label.configure(
+            text=(
+                f"Hot wallet: {pubkey}\n"
+                f"Status: {lock_state}  |  Auto-rebalance: {'ON' if auto_on else 'off'} ({live_mode}, cap ${cap:,.0f})\n"
+                f"Last auto action: {last_action} at {last}\n"
+                f"Rebalances: {costs['count']}  |  Cost to rebalance: ${costs['total_cost_usd']:,.2f}  |  "
+                f"Fees harvested: ${costs['total_fees_usd']:,.2f}  |  Net: ${costs['net_usd']:,.2f}"
+            ),
+            text_color=SUCCESS if self.hot_wallet.is_unlocked() else WARNING,
+        )
+        if pubkey and pubkey != str(self.settings.get("orca_hot_wallet_pubkey", "")).strip():
+            self.settings["orca_hot_wallet_pubkey"] = pubkey
+            save_settings(self.settings)
+        self._refresh_cost_panel()
+
+    def _refresh_cost_panel(self) -> None:
+        if not hasattr(self, "orca_cost_box"):
+            return
+        costs = rebalance_cost_summary()
+        self.orca_cost_summary.configure(
+            text=(
+                f"{costs['count']} rebalances  |  Cost to rebalance: ${costs['total_cost_usd']:,.2f}  |  "
+                f"Fees harvested: ${costs['total_fees_usd']:,.2f}  |  "
+                f"Net: ${costs['net_usd']:,.2f}"
+            ),
+            text_color=SUCCESS if costs["net_usd"] >= 0 else WARNING,
+        )
+        header = f"{'Time (UTC)':<22}{'Action':<16}{'Cost $':>9}{'Fees $':>9}{'Notional $':>12}  Detail"
+        lines = [header, "-" * len(header)]
+        recent = costs.get("recent", [])
+        if not recent:
+            lines.append("No auto actions yet — costs appear here after the first rebalance/create.")
+        for row in recent:
+            at = str(row.get("at", ""))[:21]
+            kind = str(row.get("kind", ""))[:15]
+            cost = float(row.get("cost_usd", 0) or 0)
+            fees = float(row.get("fees_harvested_usd", 0) or 0)
+            notional = float(row.get("notional_usd", 0) or 0)
+            detail = str(row.get("detail", ""))[:40]
+            lines.append(f"{at:<22}{kind:<16}{cost:>9.2f}{fees:>9.2f}{notional:>12.2f}  {detail}")
+        self.orca_cost_box.configure(state="normal")
+        self.orca_cost_box.delete("1.0", "end")
+        self.orca_cost_box.insert("1.0", "\n".join(lines))
+        self.orca_cost_box.configure(state="disabled")
+
+    def _hot_wallet_generate(self) -> None:
+        if self.hot_wallet.has_wallet():
+            if not messagebox.askyesno(
+                "Replace Hot Wallet",
+                "A hot wallet already exists. Replace it? Fund the new address after replacing.",
+            ):
+                return
+        password = self._prompt_hot_wallet_password("Hot Wallet Password")
+        if not password:
+            return
+        confirm = self._prompt_hot_wallet_password("Confirm Password")
+        if password != confirm:
+            messagebox.showerror("Hot Wallet", "Passwords do not match.")
+            return
+        ok, message = self.hot_wallet.generate_and_save(password)
+        if not ok:
+            messagebox.showerror("Hot Wallet", message)
+            return
+        self._sync_hot_wallet_ui()
+        messagebox.showinfo(
+            "Hot Wallet Created",
+            f"New hot wallet:\n{message}\n\n"
+            "Send ~$500 SOL from Jupiter to this address for the band.\n"
+            "Keep this password — unlock after each app restart.",
+        )
+
+    def _hot_wallet_import(self) -> None:
+        secret_dialog = ctk.CTkInputDialog(
+            text="Paste base58 private key (from Jupiter export):",
+            title="Import Hot Wallet",
+        )
+        secret = str(secret_dialog.get_input() or "").strip()
+        if not secret:
+            return
+        password = self._prompt_hot_wallet_password("Encrypt With Password")
+        if not password:
+            return
+        ok, message = self.hot_wallet.import_base58_and_save(secret, password)
+        if not ok:
+            messagebox.showerror("Hot Wallet", message)
+            return
+        self._sync_hot_wallet_ui()
+        messagebox.showinfo("Hot Wallet Imported", f"Saved hot wallet:\n{message}")
+
+    def _hot_wallet_unlock(self) -> None:
+        if not self.hot_wallet.has_wallet():
+            messagebox.showwarning("Hot Wallet", "Generate or import a hot wallet first.")
+            return
+        password = self._prompt_hot_wallet_password("Unlock Hot Wallet")
+        if not password:
+            return
+        ok, message = self.hot_wallet.unlock(password)
+        if not ok:
+            messagebox.showerror("Hot Wallet", message)
+            return
+        self._sync_hot_wallet_ui()
+        self._schedule_orca_auto_rebalance()
+        self.orca_status_label.configure(text="Hot wallet unlocked — auto-rebalance ready.", text_color=SUCCESS)
+
+    def _hot_wallet_lock(self) -> None:
+        self.hot_wallet.lock()
+        self._sync_hot_wallet_ui()
+        self.orca_status_label.configure(text="Hot wallet locked.", text_color=MUTED)
+
+    def _hot_wallet_remove(self) -> None:
+        if not self.hot_wallet.has_wallet():
+            return
+        if not messagebox.askyesno(
+            "Remove Hot Wallet",
+            "Delete the encrypted hot wallet from this PC? Your on-chain funds are unaffected.",
+        ):
+            return
+        self.hot_wallet.delete_wallet()
+        self.settings["orca_hot_wallet_pubkey"] = ""
+        save_settings(self.settings)
+        self._sync_hot_wallet_ui()
+
+    def _toggle_orca_auto_rebalance(self) -> None:
+        enabled = bool(self.orca_auto_switch.get())
+        self.settings["orca_auto_rebalance_enabled"] = 1 if enabled else 0
+        save_settings(self.settings)
+        self.orca_auto.refresh_settings(self.settings)
+        self._sync_hot_wallet_ui()
+        self._schedule_orca_auto_rebalance()
+        if enabled and not self.hot_wallet.is_unlocked():
+            self.orca_status_label.configure(
+                text="Auto-rebalance ON — unlock hot wallet to run overnight.",
+                text_color=WARNING,
+            )
+
+    def _schedule_orca_auto_rebalance(self) -> None:
+        if self._orca_auto_job:
+            self.after_cancel(self._orca_auto_job)
+            self._orca_auto_job = None
+        if not int(self.settings.get("orca_auto_rebalance_enabled", 0)):
+            return
+        interval_ms = int(self.settings.get("orca_auto_rebalance_seconds", 300)) * 1000
+        if interval_ms > 0:
+            self._orca_auto_job = self.after(interval_ms, self._orca_auto_tick)
+
+    def _orca_auto_tick(self) -> None:
+        self._orca_auto_job = None
+        self._schedule_orca_auto_rebalance()
+        if self._orca_auto_running or not self.hot_wallet.is_unlocked():
+            return
+        if not int(self.settings.get("orca_auto_rebalance_enabled", 0)):
+            return
+
+        draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings
+        self.orca_auto.refresh_settings(draft)
+        self._orca_auto_running = True
+        self.orca_status_label.configure(text="Auto-rebalance check running...", text_color=WARNING)
+
+        def worker() -> None:
+            try:
+                result = self.orca_auto.run_cycle(self.hot_wallet.keypair())
+                self.after(0, lambda r=result: self._on_orca_auto_complete(r, None))
+            except Exception as exc:
+                logger.exception("Orca auto-rebalance tick failed")
+                self.after(0, lambda e=exc: self._on_orca_auto_complete(None, e))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_orca_auto_complete(self, result: AutoRebalanceResult | None, error: Exception | None) -> None:
+        self._orca_auto_running = False
+        self._sync_hot_wallet_ui()
+        if error:
+            self.orca_status_label.configure(text=f"Auto error: {error}", text_color=DANGER)
+            return
+        if result is None:
+            return
+        if result.action == "idle":
+            self.orca_status_label.configure(text=result.message, text_color=MUTED)
+            return
+        if result.action == "skip":
+            self.orca_status_label.configure(text=result.message, text_color=MUTED)
+            return
+        color = SUCCESS if result.ok else DANGER
+        self.orca_status_label.configure(
+            text=result.message.split("\n")[0][:120],
+            text_color=color,
+        )
+        if result.ok and result.action in {"create_band", "rebalance"}:
+            self._refresh_orca_band()
+
+    def _resolve_orca_wallet(self) -> str:
+        hot = self.hot_wallet.get_pubkey().strip()
+        if hot:
+            return hot
+        return self._resolve_wallet_address()
+
+    def _parse_orca_sol_deposit(self) -> float | None:
+        raw = self.orca_sol_deposit_entry.get().strip() if hasattr(self, "orca_sol_deposit_entry") else "0"
+        try:
+            value = float(raw or 0)
+        except ValueError:
+            return None
+        return value if value > 0 else None
+
+    def _resolve_wallet_address(self) -> str:
+        wallet = self.wallet_entry.get().strip() if hasattr(self, "wallet_entry") else ""
+        if not wallet:
+            wallet = str(self.settings.get("wallet", "")).strip()
+        return wallet
+
+    def _cancel_orca_refresh_timeout(self) -> None:
+        if self._orca_refresh_timeout_job:
+            self.after_cancel(self._orca_refresh_timeout_job)
+            self._orca_refresh_timeout_job = None
+
+    def _orca_refresh_timed_out(self) -> None:
+        self._orca_refresh_timeout_job = None
+        if not self._orca_refreshing:
+            return
+        self._orca_refreshing = False
+        self.orca_status_label.configure(
+            text="Orca refresh timed out — check RPC URL / VPN, then retry.",
+            text_color=DANGER,
+        )
+        if hasattr(self, "orca_create_button"):
+            self.orca_create_button.configure(state="normal")
+
+    def _refresh_orca_band(self) -> None:
+        if self._orca_refreshing:
+            return
+        wallet = self._resolve_orca_wallet()
+        if not wallet:
+            messagebox.showwarning(
+                "Hot Wallet Required",
+                "Generate or import a hot wallet on the Orca tab, then fund it.",
+            )
+            return
+
+        self._orca_refreshing = True
+        self._cancel_orca_refresh_timeout()
+        self._orca_refresh_timeout_job = self.after(120_000, self._orca_refresh_timed_out)
+        self.orca_status_label.configure(text="Loading Orca pool + wallet...", text_color=WARNING)
+        if hasattr(self, "orca_create_button"):
+            self.orca_create_button.configure(state="disabled")
+        sol_deposit = self._parse_orca_sol_deposit()
+        draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings
+        self.orca_service.refresh_settings(draft)
+
+        def worker() -> None:
+            try:
+                snapshot = self.orca_service.fetch_snapshot(wallet, sol_deposit=sol_deposit)
+                self.after(0, lambda s=snapshot: self._show_orca_snapshot(s, None))
+            except Exception as exc:
+                logger.exception("Orca refresh failed")
+                self.after(0, lambda e=exc: self._show_orca_snapshot(None, e))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_orca_snapshot(self, snapshot: OrcaBandSnapshot | None, error: Exception | None) -> None:
+        self._orca_refreshing = False
+        self._cancel_orca_refresh_timeout()
+        if hasattr(self, "orca_create_button"):
+            self.orca_create_button.configure(state="normal")
+        if error or snapshot is None:
+            self.orca_status_label.configure(text=f"Error: {error}", text_color=DANGER)
+            return
+
+        self._orca_snapshot = snapshot
+        pos_count = len(snapshot.positions)
+        self.orca_status_label.configure(
+            text=f"Updated {snapshot.fetched_at} — {pos_count} Orca position(s)",
+            text_color=SUCCESS if not snapshot.errors else WARNING,
+        )
+        self.orca_summary_label.configure(
+            text=(
+                f"Pool TVL ${snapshot.tvl_usd:,.0f} | Price ${snapshot.current_price:.2f} | "
+                f"Wallet {snapshot.wallet_sol:.4f} SOL + {snapshot.wallet_usdc:.2f} USDC"
+            ),
+        )
+
+        lines = [
+            f"Pool: {snapshot.pool_label} ({snapshot.pool_address[:8]}…)",
+            f"Tick spacing: {snapshot.tick_spacing}",
+            "",
+        ]
+        if snapshot.recommended_range:
+            band = snapshot.recommended_range
+            lines.extend(
+                [
+                    "── Recommended band (from your band width %) ──",
+                    f"Range: ${band.lower_price:.2f} – ${band.upper_price:.2f}  (width {band.band_width_pct:.1f}%)",
+                    f"Ticks: {band.tick_lower} to {band.tick_upper}",
+                    band.rationale,
+                    "",
+                ]
+            )
+        if snapshot.deposit_plan:
+            plan = snapshot.deposit_plan
+            total_usd = snapshot.wallet_sol * snapshot.current_price + snapshot.wallet_usdc
+            target_half = total_usd / 2 if total_usd > 0 else 0
+            fee_reserve_sol = 0.05
+            lines.extend(
+                [
+                    "── Balanced POC (~50/50 SOL + USDC, 95% deposit buffer) ──",
+                    f"Wallet total ~${total_usd:,.2f} → target ~${target_half:,.2f} SOL + ~${target_half:,.2f} USDC in band",
+                    (
+                        f"Step 1: Swap ~{plan.swap_sol_amount:.4f} SOL → USDC via Jupiter "
+                        f"(you have {snapshot.wallet_usdc:.2f} USDC; need ~{plan.usdc_amount:.2f} for centered range)"
+                        if plan.needs_swap
+                        else f"Wallet already balanced enough ({snapshot.wallet_usdc:.2f} USDC on hand)"
+                    ),
+                    (
+                        f"Step 2: Deposit ~{plan.sol_amount:.4f} SOL + ~{plan.usdc_amount:.2f} USDC into Orca band"
+                    ),
+                    f"Keeps ~{fee_reserve_sol:.2f} SOL for fees; SKR stake untouched.",
+                    "",
+                    "── Deposit plan ──",
+                    plan.note,
+                    "",
+                ]
+            )
+        if snapshot.positions:
+            lines.append("── Existing Orca positions ──")
+            for pos in snapshot.positions:
+                status = "IN RANGE" if pos.in_range else "OUT OF RANGE"
+                lines.append(
+                    f"{status}  ${pos.lower_price:.2f}–${pos.upper_price:.2f}  "
+                    f"edge {pos.edge_pct:.1f}%  ~${pos.liquidity_usd:,.2f}"
+                )
+            lines.append("")
+        else:
+            lines.append("No Orca SOL/USDC positions yet for this wallet.")
+            lines.append("")
+
+        if snapshot.errors:
+            lines.append("── Warnings ──")
+            lines.extend(snapshot.errors)
+
+        self.orca_detail.configure(state="normal")
+        self.orca_detail.delete("1.0", "end")
+        self.orca_detail.insert("1.0", "\n".join(lines))
+        self.orca_detail.configure(state="disabled")
+
+    def _create_orca_band(self) -> None:
+        wallet = self._resolve_orca_wallet()
+        if not wallet:
+            messagebox.showwarning("Hot Wallet", "Set up and fund a hot wallet on the Orca tab.")
+            return
+
+        if self.hot_wallet.is_unlocked():
+            self._create_orca_band_local(wallet)
+            return
+
+        if not self.wallet_service.is_connected():
+            messagebox.showwarning(
+                "Unlock Hot Wallet",
+                "Unlock the hot wallet for local signing, or Connect Jupiter in the header for browser signing.",
+            )
+            return
+
+        if not self._orca_snapshot or not self._orca_snapshot.recommended_range:
+            messagebox.showinfo("Refresh First", "Click Refresh Orca Data to compute the optimal range.")
+            return
+
+        plan = self._orca_snapshot.deposit_plan
+        band = self._orca_snapshot.recommended_range
+        if not plan:
+            messagebox.showwarning("No Deposit Plan", "Could not build a deposit plan. Check warnings on the tab.")
+            return
+
+        if plan.needs_swap:
+            if not messagebox.askyesno(
+                "Swap Required",
+                f"Your wallet needs more USDC.\n\n{plan.note}\n\n"
+                "Proceed with a Jupiter swap first, then open the Orca band?",
+            ):
+                return
+
+        draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings
+        self.orca_opener.refresh_settings(draft)
+        self.orca_create_button.configure(state="disabled")
+        self.orca_status_label.configure(text="Building transaction...", text_color=WARNING)
+
+        def worker() -> None:
+            try:
+                if plan.needs_swap:
+                    swap_lamports = int(plan.swap_sol_amount * 1_000_000_000)
+                    swap_tx = self.orca_opener.build_jupiter_swap_tx(
+                        wallet=wallet,
+                        input_mint=SOL_MINT,
+                        output_mint=USDC_MINT,
+                        amount_lamports=max(swap_lamports, 10_000_000),
+                    )
+                    self.after(0, lambda: self._start_sign_request(swap_tx, after_swap=True))
+                    return
+
+                open_tx = self.orca_opener.build_open_position_tx(
+                    wallet=wallet,
+                    pool_address=self._orca_snapshot.pool_address,
+                    band_range=band,
+                    sol_lamports=plan.sol_lamports,
+                    liquidity=plan.liquidity,
+                    token_max_a=0,
+                    token_max_b=0,
+                )
+                self.after(0, lambda: self._start_sign_request(open_tx, after_swap=False))
+            except Exception as exc:
+                logger.exception("Create Orca band failed")
+                self.after(0, lambda: self._on_sign_flow_error(exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _create_orca_band_local(self, wallet: str) -> None:
+        if not self._orca_snapshot or not self._orca_snapshot.recommended_range:
+            messagebox.showinfo("Refresh First", "Click Refresh Orca Data to compute the optimal range.")
+            return
+
+        plan = self._orca_snapshot.deposit_plan
+        band = self._orca_snapshot.recommended_range
+        if not plan:
+            messagebox.showwarning("No Deposit Plan", "Could not build a deposit plan. Check warnings on the tab.")
+            return
+
+        if plan.needs_swap:
+            if not messagebox.askyesno(
+                "Swap Required",
+                f"Hot wallet needs more USDC.\n\n{plan.note}\n\nProceed with local-signed swap + open band?",
+            ):
+                return
+
+        draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings
+        self.orca_opener.refresh_settings(draft)
+        self.orca_create_button.configure(state="disabled")
+        self.orca_status_label.configure(text="Signing locally with hot wallet...", text_color=WARNING)
+        keypair = self.hot_wallet.keypair()
+
+        def worker() -> None:
+            try:
+                result = self.orca_auto._create_band(keypair, wallet, self._orca_snapshot)
+                self.after(0, lambda: self._on_local_band_complete(result, None))
+            except Exception as exc:
+                logger.exception("Local create band failed")
+                self.after(0, lambda: self._on_local_band_complete(None, exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_local_band_complete(self, result: AutoRebalanceResult | None, error: Exception | None) -> None:
+        self.orca_create_button.configure(state="normal")
+        if error:
+            self.orca_status_label.configure(text=f"Failed: {error}", text_color=DANGER)
+            messagebox.showerror("Orca Band", str(error))
+            return
+        if result is None or not result.ok:
+            msg = result.message if result else "Unknown error"
+            self.orca_status_label.configure(text=msg, text_color=DANGER)
+            messagebox.showerror("Orca Band", msg)
+            return
+        self.orca_status_label.configure(text=result.message.split("\n")[0], text_color=SUCCESS)
+        messagebox.showinfo("Transaction Sent", result.message)
+        self._refresh_orca_band()
+
+    def _start_sign_request(self, built_tx: Any, *, after_swap: bool) -> None:
+        self._after_swap_open = after_swap
+        wallet = self.wallet_entry.get().strip()
+        started, message, request_id = self.wallet_service.start_sign_flow(
+            unsigned_tx_base64=built_tx.unsigned_tx_base64,
+            summary=built_tx.summary,
+            position_mint_secret=built_tx.position_mint_secret,
+            blockhash=built_tx.blockhash,
+            expected_wallet=wallet,
+        )
+        self.orca_create_button.configure(state="normal")
+        if not started:
+            self.orca_status_label.configure(text=message, text_color=DANGER)
+            messagebox.showwarning("Sign Failed", message)
+            return
+
+        self._sign_request_id = request_id
+        self._sign_poll_deadline = datetime.now(timezone.utc) + timedelta(
+            milliseconds=SIGN_TIMEOUT_MS
+        )
+        label = "swap" if after_swap else "open band"
+        port = self.wallet_service.get_server_port()
+        port_hint = f" (port {port})" if port else ""
+        self.orca_status_label.configure(
+            text=f"Browser opened{port_hint} — approve {label} in wallet. Use only this tab.",
+            text_color=WARNING,
+        )
+        self._schedule_sign_poll()
+
+    def _on_sign_flow_error(self, exc: Exception) -> None:
+        self.orca_create_button.configure(state="normal")
+        self.orca_status_label.configure(text=f"Failed: {exc}", text_color=DANGER)
+        messagebox.showerror("Orca Band", str(exc))
+
+    def _schedule_sign_poll(self) -> None:
+        if self._sign_poll_job:
+            self.after_cancel(self._sign_poll_job)
+        self._sign_poll_job = self.after(1000, self._sign_poll_tick)
+
+    def _sign_poll_tick(self) -> None:
+        if not self._sign_request_id:
+            return
+
+        result = self.wallet_service.get_sign_result(self._sign_request_id)
+        if result:
+            self._sign_poll_job = None
+            self._broadcast_signed_tx(result)
+            return
+
+        if self._sign_poll_deadline and datetime.now(timezone.utc) < self._sign_poll_deadline:
+            self._schedule_sign_poll()
+            return
+
+        self._sign_poll_job = None
+        self.wallet_service.stop_server()
+        self.orca_status_label.configure(text="Sign timed out — try again.", text_color=DANGER)
+
+    def _cancel_broadcast_timeout(self) -> None:
+        if self._broadcast_timeout_job:
+            self.after_cancel(self._broadcast_timeout_job)
+            self._broadcast_timeout_job = None
+        if self._broadcast_hard_timeout_job:
+            self.after_cancel(self._broadcast_hard_timeout_job)
+            self._broadcast_hard_timeout_job = None
+
+    def _broadcast_slow_warning(self) -> None:
+        self._broadcast_timeout_job = None
+        self.orca_status_label.configure(
+            text="Still broadcasting — should finish in a few seconds. Please wait...",
+            text_color=WARNING,
+        )
+
+    def _broadcast_timed_out(self) -> None:
+        self._broadcast_timeout_job = None
+        if self._broadcast_finished:
+            return
+        self._broadcast_finished = True
+        self._on_broadcast_complete(
+            None,
+            TimeoutError(
+                "Broadcast timed out. The swap was NOT sent — your SOL balance is unchanged.\n\n"
+                "Close the dashboard, reopen the latest CLMM-Dashboard.exe, then click "
+                "Create Orca Band again."
+            ),
+        )
+
+    def _broadcast_signed_tx(self, result: dict[str, Any]) -> None:
+        self._cancel_broadcast_timeout()
+        self._broadcast_finished = False
+        self.orca_status_label.configure(text="Broadcasting transaction...", text_color=WARNING)
+        self._broadcast_timeout_job = self.after(15_000, self._broadcast_slow_warning)
+        self._broadcast_hard_timeout_job = self.after(90_000, self._broadcast_timed_out)
+        draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings
+        self.orca_opener.refresh_settings(draft)
+
+        def worker() -> None:
+            try:
+                broadcast = self.orca_opener.finalize_and_broadcast(
+                    signed_tx_base64=str(result.get("signed_tx_base64", "")),
+                    position_mint_secret=list(result.get("position_mint_secret") or []),
+                    blockhash=str(result.get("blockhash", "")),
+                )
+                self.after(0, lambda: self._on_broadcast_complete(broadcast, None))
+            except Exception as exc:
+                self.after(0, lambda: self._on_broadcast_complete(None, exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_broadcast_complete(self, broadcast: Any, error: Exception | None) -> None:
+        if self._broadcast_finished and error is None:
+            return
+        self._broadcast_finished = True
+        self._cancel_broadcast_timeout()
+        self.wallet_service.schedule_stop_server(delay_seconds=120.0)
+        self.wallet_service.clear_sign_state()
+        self._sign_request_id = ""
+
+        if error or broadcast is None or not broadcast.ok:
+            hint = ""
+            err_text = str(error or "Unknown RPC error")
+            if "blockhash" in err_text.lower() or "expired" in err_text.lower():
+                hint = "\n\nTransaction expired — click Create Orca Band again for a fresh quote."
+            elif "timeout" in err_text.lower() or "timed out" in err_text.lower():
+                hint = "\n\nYour SOL was not spent. Safe to retry Create Orca Band."
+            elif "could not broadcast" in err_text.lower():
+                hint = "\n\nYour SOL was not spent. Safe to retry Create Orca Band."
+            self.orca_status_label.configure(
+                text="Swap not sent — safe to retry Create Orca Band.",
+                text_color=DANGER,
+            )
+            messagebox.showerror("Transaction Failed", err_text + hint)
+            return
+
+        self.orca_status_label.configure(text=broadcast.message, text_color=SUCCESS)
+        messagebox.showinfo("Transaction Sent", broadcast.message)
+
+        if getattr(self, "_after_swap_open", False):
+            self._after_swap_open = False
+            self.orca_status_label.configure(text="Swap sent — refreshing balances...", text_color=WARNING)
+
+            def refresh_then_open() -> None:
+                import time
+
+                time.sleep(8)
+                wallet = self._resolve_orca_wallet()
+                sol_deposit = self._parse_orca_sol_deposit()
+                snapshot = self.orca_service.fetch_snapshot(wallet, sol_deposit=sol_deposit)
+                self.after(0, lambda: self._show_orca_snapshot(snapshot, None))
+                self.after(0, self._create_orca_band)
+
+            threading.Thread(target=refresh_then_open, daemon=True).start()
+        else:
+            self._refresh_orca_band()
+
+
+def run_app() -> None:
+    app = CLMMDashboardApp()
+    app.mainloop()

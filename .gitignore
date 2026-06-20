@@ -1,0 +1,38 @@
+# --- Secrets & wallet material (NEVER commit) ---
+hot_wallet.enc
+settings.json
+*.key
+*.keypair
+.env
+
+# --- Runtime state (machine-local, regenerated) ---
+rotation_state.json
+orca_auto_state.json
+*.tmp
+logs/
+*.log
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+
+# --- Build artifacts ---
+build/
+dist/
+*.spec.bak
+
+# --- Node (scripts helpers) ---
+node_modules/
+scripts/node_modules/
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

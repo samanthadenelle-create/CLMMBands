@@ -8,6 +8,8 @@ settings.json
 # --- Runtime state (machine-local, regenerated) ---
 rotation_state.json
 orca_auto_state.json
+wallet_session.json
+*.session.json
 *.tmp
 logs/
 *.log

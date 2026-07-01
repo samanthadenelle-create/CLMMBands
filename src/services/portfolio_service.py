@@ -358,6 +358,7 @@ class PortfolioService:
                     "apr_24h": apr_24h,
                     "apr_7d": apr_7d,
                     "edge_pct": float(pos.edge_pct or 0),
+                    "current_price": float(getattr(pos, "current_price", 0) or 0),
                 }
             )
 

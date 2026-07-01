@@ -29,6 +29,7 @@ from src.services.orca_auto_state import load_orca_auto_state, rebalance_cost_su
 from src.services.rotation_state import load_rotation_state
 from src.services.orca_band_service import OrcaBandService, OrcaBandSnapshot, OrcaPositionView
 from src.services.orca_position_opener import OrcaPositionOpener
+from src.services.wallet_capital_service import CapitalOverview, WalletCapitalService
 from src.services.wallet_transfer_service import (
     WalletTransferService,
     format_token_amount,
@@ -38,11 +39,16 @@ from src.services.wallet_transfer_service import (
 logger = logging.getLogger(__name__)
 
 CARD_BG = "#1b1f2a"
+SECTION_BG = "#111827"
+SECTION_BORDER = "#243044"
 ACCENT = "#3b82f6"
 SUCCESS = "#22c55e"
+SUCCESS_DIM = "#14532d"
 WARNING = "#f59e0b"
 DANGER = "#ef4444"
+DANGER_DIM = "#7f1d1d"
 MUTED = "#94a3b8"
+RANGE_TRACK = "#374151"
 
 
 class CLMMDashboardApp(ctk.CTk):
@@ -53,8 +59,8 @@ class CLMMDashboardApp(ctk.CTk):
         ctk.set_default_color_theme("blue")
 
         self.title("CLMM Band Manager Dashboard")
-        self.geometry("1280x820")
-        self.minsize(1100, 700)
+        self.geometry("1280x980")
+        self.minsize(1100, 820)
 
         self.portfolio_service = PortfolioService(self.settings)
         self.swap_service = SwapComparisonService(self.settings)
@@ -65,11 +71,15 @@ class CLMMDashboardApp(ctk.CTk):
         self.orca_service = OrcaBandService(self.settings)
         self.orca_opener = OrcaPositionOpener(self.settings)
         self.wallet_transfer = WalletTransferService(self.settings)
+        self.wallet_capital = WalletCapitalService(self.settings)
         self.hot_wallet = HotWalletStore()
         self.orca_auto = OrcaAutoRebalanceService(self.settings, hot_wallet=self.hot_wallet)
         self.portfolio: PortfolioSummary | None = None
         self._orca_snapshot: OrcaBandSnapshot | None = None
         self._orca_position_lookup: dict[str, OrcaPositionView] = {}
+        self._hot_positions_cache: list[dict[str, Any]] = []
+        self._capital_overview: CapitalOverview | None = None
+        self._last_sol_price_usd: float = 0.0
         self._last_rotation_eval: Any = None
         self._last_staking_snapshot: Any = None
         self._last_unstake_rec: Any = None
@@ -94,7 +104,9 @@ class CLMMDashboardApp(ctk.CTk):
         self._orca_auto_running = False
 
         self._build_header()
+        self._build_capital_panel()
         self._build_tabs()
+        self._build_hot_positions_panel()
         self._apply_wallet_from_settings()
         self._sync_wallet_ui()
         self._schedule_auto_refresh()
@@ -167,24 +179,597 @@ class CLMMDashboardApp(ctk.CTk):
         )
         self.status_label.pack(fill="x", padx=24, pady=(0, 8))
 
+    def _build_capital_panel(self) -> None:
+        self.capital_panel = ctk.CTkFrame(self, fg_color=CARD_BG, corner_radius=14)
+        self.capital_panel.pack(fill="x", padx=20, pady=(0, 8))
+
+        head = ctk.CTkFrame(self.capital_panel, fg_color="transparent")
+        head.pack(fill="x", padx=16, pady=(12, 4))
+        ctk.CTkLabel(
+            head,
+            text="Capital Overview",
+            font=ctk.CTkFont(size=20, weight="bold"),
+        ).pack(side="left")
+
+        head_actions = ctk.CTkFrame(head, fg_color="transparent")
+        head_actions.pack(side="right")
+        self.capital_hot_wallet_status = ctk.CTkLabel(
+            head_actions,
+            text="Hot wallet: not set up",
+            text_color=MUTED,
+            font=ctk.CTkFont(size=12, weight="bold"),
+        )
+        self.capital_hot_wallet_status.pack(side="left", padx=(0, 10))
+        self.capital_unlock_button = ctk.CTkButton(
+            head_actions,
+            text="Unlock Hot Wallet",
+            width=130,
+            fg_color="#166534",
+            command=self._hot_wallet_unlock,
+        )
+        self.capital_unlock_button.pack(side="left", padx=(0, 6))
+        self.capital_lock_button = ctk.CTkButton(
+            head_actions,
+            text="Lock",
+            width=64,
+            fg_color="#374151",
+            command=self._hot_wallet_lock,
+        )
+        self.capital_idle_label = ctk.CTkLabel(
+            head_actions,
+            text="Idle $0.00",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=WARNING,
+        )
+        self.capital_idle_label.pack(side="left", padx=(12, 0))
+
+        self.capital_hint_label = ctk.CTkLabel(
+            self.capital_panel,
+            text="Refresh to load wallet balances and utilization.",
+            text_color=MUTED,
+            justify="left",
+            anchor="w",
+            wraplength=1100,
+        )
+        self.capital_hint_label.pack(fill="x", padx=16, pady=(0, 8))
+
+        columns = ctk.CTkFrame(self.capital_panel, fg_color="transparent")
+        columns.pack(fill="x", padx=12, pady=(0, 12))
+        columns.grid_columnconfigure(0, weight=1, uniform="cap_col")
+        columns.grid_columnconfigure(1, weight=1, uniform="cap_col")
+
+        self.capital_hot_col = ctk.CTkFrame(
+            columns, fg_color=SECTION_BG, corner_radius=12, border_width=1, border_color=SECTION_BORDER
+        )
+        self.capital_hot_col.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        self.capital_main_col = ctk.CTkFrame(
+            columns, fg_color=SECTION_BG, corner_radius=12, border_width=1, border_color=SECTION_BORDER
+        )
+        self.capital_main_col.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+
+        self._capital_metric_labels: dict[str, ctk.CTkLabel] = {}
+        self._build_capital_column(
+            self.capital_hot_col,
+            "hot",
+            "Hot Wallet (Orca LP)",
+            (
+                ("hot_sol", "SOL"),
+                ("hot_usdc", "USDC"),
+                ("hot_skr", "SKR"),
+                ("hot_lp", "In LP bands"),
+                ("hot_idle", "Idle (not deployed)"),
+                ("hot_util", "Utilization"),
+            ),
+        )
+        self._build_capital_column(
+            self.capital_main_col,
+            "main",
+            "Main Wallet (SKR / routing)",
+            (
+                ("main_skr_liquid", "SKR liquid"),
+                ("main_skr_staked", "SKR staked"),
+                ("main_usdc", "USDC"),
+                ("main_sol", "SOL"),
+                ("main_idle", "Idle capital"),
+                ("main_skr_usd", "SKR total ~USD"),
+            ),
+        )
+        self._sync_capital_hot_wallet_controls()
+
+    def _build_capital_column(
+        self,
+        parent: ctk.CTkFrame,
+        prefix: str,
+        title: str,
+        metrics: tuple[tuple[str, str], ...],
+    ) -> None:
+        ctk.CTkLabel(
+            parent,
+            text=title,
+            font=ctk.CTkFont(size=15, weight="bold"),
+        ).pack(anchor="w", padx=14, pady=(12, 8))
+        grid = ctk.CTkFrame(parent, fg_color="transparent")
+        grid.pack(fill="x", padx=12, pady=(0, 12))
+        for idx, (key, label) in enumerate(metrics):
+            cell = ctk.CTkFrame(grid, fg_color="#0f172a", corner_radius=8)
+            cell.grid(row=idx // 2, column=idx % 2, padx=4, pady=4, sticky="nsew")
+            grid.grid_columnconfigure(idx % 2, weight=1)
+            ctk.CTkLabel(cell, text=label, text_color=MUTED, font=ctk.CTkFont(size=11)).pack(
+                anchor="w", padx=10, pady=(8, 0)
+            )
+            value_label = ctk.CTkLabel(
+                cell,
+                text="—",
+                font=ctk.CTkFont(size=18, weight="bold"),
+            )
+            value_label.pack(anchor="w", padx=10, pady=(0, 8))
+            self._capital_metric_labels[key] = value_label
+
+        if prefix == "hot":
+            self.capital_util_track = ctk.CTkFrame(parent, fg_color=RANGE_TRACK, height=8, corner_radius=4)
+            self.capital_util_track.pack(fill="x", padx=14, pady=(0, 12))
+            self.capital_util_track.pack_propagate(False)
+            self.capital_util_fill = ctk.CTkFrame(
+                self.capital_util_track, fg_color=SUCCESS, height=8, corner_radius=4
+            )
+            self.capital_util_fill.place(relx=0, rely=0, relwidth=0.0, relheight=1.0)
+
+    def _format_amount(self, amount: float, symbol: str, usd: float = 0.0) -> str:
+        if symbol == "USDC":
+            return f"${amount:,.2f}"
+        if symbol == "SKR":
+            text = f"{amount:,.0f} SKR"
+            if usd > 0:
+                text += f"  (~${usd:,.0f})"
+            return text
+        if symbol == "SOL":
+            text = f"{amount:,.4f} SOL"
+            if usd > 0:
+                text += f"  (~${usd:,.0f})"
+            return text
+        if symbol == "USD":
+            return f"${amount:,.2f}"
+        if symbol == "PCT":
+            return f"{amount:.0f}%"
+        return f"{amount:,.2f}"
+
+    def _render_capital_panel(self, overview: CapitalOverview | None) -> None:
+        if not hasattr(self, "capital_panel"):
+            return
+        if overview is None:
+            for label in self._capital_metric_labels.values():
+                label.configure(text="—", text_color="white")
+            self.capital_idle_label.configure(text="Idle $0.00")
+            self.capital_hint_label.configure(text="Refresh to load wallet balances and utilization.")
+            if hasattr(self, "capital_util_fill"):
+                self.capital_util_fill.place(relx=0, rely=0, relwidth=0.0, relheight=1.0)
+            return
+
+        self._capital_overview = overview
+        hot = overview.hot
+        main = overview.main
+
+        self._capital_metric_labels["hot_sol"].configure(
+            text=self._format_amount(hot.sol, "SOL", hot.sol_usd()),
+            text_color="white",
+        )
+        self._capital_metric_labels["hot_usdc"].configure(
+            text=self._format_amount(hot.usdc, "USDC"),
+            text_color="white",
+        )
+        hot_skr_color = MUTED if hot.skr_liquid <= 0 else WARNING
+        self._capital_metric_labels["hot_skr"].configure(
+            text=self._format_amount(hot.skr_liquid, "SKR", hot.skr_liquid_usd())
+            if hot.skr_liquid > 0
+            else "0 SKR",
+            text_color=hot_skr_color,
+        )
+        self._capital_metric_labels["hot_lp"].configure(
+            text=self._format_amount(hot.deployed_usd(), "USD"),
+            text_color=SUCCESS,
+        )
+        hot_idle = hot.idle_usd()
+        self._capital_metric_labels["hot_idle"].configure(
+            text=self._format_amount(hot_idle, "USD"),
+            text_color=WARNING if hot_idle >= 20 else MUTED,
+        )
+        util = hot.utilization_pct()
+        self._capital_metric_labels["hot_util"].configure(
+            text=self._format_amount(util, "PCT"),
+            text_color=SUCCESS if util >= 70 else WARNING,
+        )
+        if hasattr(self, "capital_util_fill"):
+            fill = max(0.02, min(1.0, util / 100.0))
+            fill_color = SUCCESS if util >= 70 else WARNING if util >= 40 else DANGER
+            self.capital_util_fill.configure(fg_color=fill_color)
+            self.capital_util_fill.place(relx=0, rely=0, relwidth=fill, relheight=1.0)
+
+        self._capital_metric_labels["main_skr_liquid"].configure(
+            text=self._format_amount(main.skr_liquid, "SKR", main.skr_liquid_usd()),
+            text_color=WARNING if main.skr_liquid >= 1000 else MUTED,
+        )
+        self._capital_metric_labels["main_skr_staked"].configure(
+            text=self._format_amount(main.skr_staked, "SKR", main.skr_staked_usd()),
+            text_color=MUTED,
+        )
+        self._capital_metric_labels["main_usdc"].configure(
+            text=self._format_amount(main.usdc, "USDC"),
+            text_color=SUCCESS if main.usdc >= 25 else "white",
+        )
+        self._capital_metric_labels["main_sol"].configure(
+            text=self._format_amount(main.sol, "SOL", main.sol_usd()),
+            text_color="white",
+        )
+        main_idle = main.idle_usd()
+        self._capital_metric_labels["main_idle"].configure(
+            text=self._format_amount(main_idle, "USD"),
+            text_color=WARNING if main_idle >= 50 else MUTED,
+        )
+        skr_total_usd = main.skr_liquid_usd() + main.skr_staked_usd()
+        self._capital_metric_labels["main_skr_usd"].configure(
+            text=self._format_amount(skr_total_usd, "USD") if skr_total_usd > 0 else "—",
+            text_color="white",
+        )
+
+        total_idle = overview.total_idle_usd()
+        self.capital_idle_label.configure(
+            text=f"${total_idle:,.0f} idle across wallets",
+            text_color=WARNING if total_idle >= 50 else SUCCESS,
+        )
+        hint = overview.capital_hint()
+        if overview.errors:
+            hint = f"{hint}  ({len(overview.errors)} balance warning(s))"
+        self.capital_hint_label.configure(text=hint)
+        self._sync_capital_hot_wallet_controls()
+
+    def _sync_capital_hot_wallet_controls(self) -> None:
+        if not hasattr(self, "capital_unlock_button"):
+            return
+        if not self.hot_wallet.has_wallet():
+            self.capital_hot_wallet_status.configure(
+                text="Hot wallet: not set up",
+                text_color=MUTED,
+            )
+            self.capital_unlock_button.configure(state="disabled", text="Unlock Hot Wallet")
+            self.capital_lock_button.pack_forget()
+            return
+
+        if self.hot_wallet.is_unlocked():
+            self.capital_hot_wallet_status.configure(
+                text="Hot wallet: UNLOCKED",
+                text_color=SUCCESS,
+            )
+            self.capital_unlock_button.pack_forget()
+            if not self.capital_lock_button.winfo_ismapped():
+                self.capital_lock_button.pack(side="left", padx=(0, 6), before=self.capital_idle_label)
+        else:
+            pubkey = self.hot_wallet.get_pubkey()
+            short = f"{pubkey[:6]}…{pubkey[-4:]}" if pubkey else "—"
+            self.capital_hot_wallet_status.configure(
+                text=f"Hot wallet: locked ({short})",
+                text_color=WARNING,
+            )
+            if not self.capital_unlock_button.winfo_ismapped():
+                self.capital_unlock_button.pack(side="left", padx=(0, 6), before=self.capital_idle_label)
+            self.capital_unlock_button.configure(state="normal", text="Unlock Hot Wallet")
+            self.capital_lock_button.pack_forget()
+
+    def _fetch_capital_overview(
+        self,
+        *,
+        hot_lp_usd: float = 0.0,
+        sol_price_usd: float = 0.0,
+    ) -> CapitalOverview:
+        main_wallet = self.wallet_entry.get().strip() if hasattr(self, "wallet_entry") else ""
+        if not main_wallet:
+            main_wallet = str(self.settings.get("wallet", "")).strip()
+        hot_wallet = self.hot_wallet.get_pubkey().strip()
+        sol_price = sol_price_usd or self._last_sol_price_usd
+        self.wallet_capital.refresh_settings(self.settings)
+        return self.wallet_capital.fetch(
+            main_wallet,
+            hot_wallet,
+            hot_lp_usd=hot_lp_usd,
+            sol_price_usd=sol_price,
+        )
+
+    def _refresh_capital_async(
+        self,
+        *,
+        hot_lp_usd: float = 0.0,
+        sol_price_usd: float = 0.0,
+    ) -> None:
+        def worker() -> None:
+            try:
+                overview = self._fetch_capital_overview(
+                    hot_lp_usd=hot_lp_usd,
+                    sol_price_usd=sol_price_usd,
+                )
+                self.after(0, lambda o=overview: self._render_capital_panel(o))
+            except Exception as exc:
+                logger.exception("Capital overview failed")
+                self.after(0, lambda e=exc: self.capital_hint_label.configure(text=f"Capital load failed: {e}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _build_hot_positions_panel(self) -> None:
+        self.hot_positions_panel = ctk.CTkFrame(self, fg_color=CARD_BG, corner_radius=14)
+        self.hot_positions_panel.pack(fill="x", padx=20, pady=(0, 14))
+
+        head = ctk.CTkFrame(self.hot_positions_panel, fg_color="transparent")
+        head.pack(fill="x", padx=16, pady=(14, 6))
+        ctk.CTkLabel(
+            head,
+            text="Hot Wallet Positions",
+            font=ctk.CTkFont(size=20, weight="bold"),
+        ).pack(side="left")
+        self.hot_positions_oob_badge = ctk.CTkLabel(
+            head,
+            text="",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="white",
+            fg_color=DANGER,
+            corner_radius=8,
+            width=0,
+            height=24,
+        )
+        self.hot_positions_oob_badge.pack(side="left", padx=(10, 0))
+        self.hot_positions_oob_badge.pack_forget()
+        self.hot_positions_wallet_label = ctk.CTkLabel(
+            head,
+            text="Hot wallet not set up",
+            text_color=MUTED,
+            anchor="e",
+        )
+        self.hot_positions_wallet_label.pack(side="right", fill="x", expand=True, padx=(12, 0))
+
+        stats = ctk.CTkFrame(self.hot_positions_panel, fg_color="transparent")
+        stats.pack(fill="x", padx=16, pady=(0, 8))
+        self.hot_positions_total_label = ctk.CTkLabel(
+            stats,
+            text="Total $0.00",
+            font=ctk.CTkFont(size=26, weight="bold"),
+        )
+        self.hot_positions_total_label.pack(side="left", padx=(0, 24))
+        self.hot_positions_in_label = ctk.CTkLabel(
+            stats,
+            text="0 in range",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=SUCCESS,
+        )
+        self.hot_positions_in_label.pack(side="left", padx=(0, 16))
+        self.hot_positions_out_label = ctk.CTkLabel(
+            stats,
+            text="0 out of bounds",
+            font=ctk.CTkFont(size=15, weight="bold"),
+            text_color=MUTED,
+        )
+        self.hot_positions_out_label.pack(side="left")
+
+        self.hot_positions_cards = ctk.CTkScrollableFrame(
+            self.hot_positions_panel,
+            orientation="horizontal",
+            height=188,
+            fg_color="transparent",
+            label_text="",
+        )
+        self.hot_positions_cards.pack(fill="x", padx=12, pady=(0, 14))
+        self._render_hot_positions_panel([])
+
+    @staticmethod
+    def _price_marker_fraction(
+        lower: float,
+        upper: float,
+        current: float,
+        *,
+        in_range: bool,
+    ) -> float:
+        if upper > lower and current > 0:
+            if current <= lower:
+                return 0.04
+            if current >= upper:
+                return 0.96
+            return (current - lower) / (upper - lower)
+        return 0.5 if in_range else 0.08
+
+    def _make_visual_position_card(
+        self,
+        parent: ctk.CTkFrame,
+        row: dict[str, Any],
+        *,
+        pack_side: str = "left",
+    ) -> ctk.CTkFrame:
+        in_range = bool(row.get("in_range"))
+        lower = float(row.get("lower_price", 0) or 0)
+        upper = float(row.get("upper_price", 0) or 0)
+        current = float(row.get("current_price", 0) or 0)
+        value_usd = float(row.get("value_usd", 0) or 0)
+        edge_pct = float(row.get("edge_pct", 0) or 0)
+        fees_usd = float(row.get("fees_usd", 0) or 0)
+        pair = str(row.get("pair", "SOL/USDC"))
+        marker = self._price_marker_fraction(lower, upper, current, in_range=in_range)
+
+        accent = SUCCESS if in_range else DANGER
+        accent_bg = SUCCESS_DIM if in_range else DANGER_DIM
+        status_text = "IN RANGE" if in_range else "OUT OF BOUNDS"
+
+        card = ctk.CTkFrame(
+            parent,
+            width=300,
+            height=168,
+            fg_color=SECTION_BG,
+            corner_radius=12,
+            border_width=2,
+            border_color=accent,
+        )
+        card.pack_propagate(False)
+        card.pack(side=pack_side, padx=(0, 10), pady=4)
+
+        top = ctk.CTkFrame(card, fg_color="transparent")
+        top.pack(fill="x", padx=12, pady=(10, 4))
+        ctk.CTkLabel(
+            top,
+            text=status_text,
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color="white",
+            fg_color=accent,
+            corner_radius=6,
+            width=108,
+            height=22,
+        ).pack(side="left")
+        ctk.CTkLabel(
+            top,
+            text=pair,
+            font=ctk.CTkFont(size=15, weight="bold"),
+        ).pack(side="right")
+
+        ctk.CTkLabel(
+            card,
+            text=f"${value_usd:,.2f}",
+            font=ctk.CTkFont(size=28, weight="bold"),
+            text_color=accent if not in_range else "white",
+        ).pack(anchor="w", padx=12, pady=(0, 6))
+
+        track_wrap = ctk.CTkFrame(card, fg_color="transparent")
+        track_wrap.pack(fill="x", padx=12, pady=(0, 4))
+        track = ctk.CTkFrame(track_wrap, fg_color=RANGE_TRACK, height=10, corner_radius=5)
+        track.pack(fill="x")
+        track.pack_propagate(False)
+        active = ctk.CTkFrame(
+            track,
+            fg_color=accent_bg,
+            height=10,
+            corner_radius=5,
+        )
+        active.place(relx=0, rely=0, relwidth=1.0, relheight=1.0)
+        marker_size = 14
+        marker_x = max(0.0, min(1.0, marker))
+        dot = ctk.CTkFrame(
+            track,
+            width=marker_size,
+            height=marker_size,
+            corner_radius=marker_size // 2,
+            fg_color=accent,
+            border_width=2,
+            border_color="white",
+        )
+        dot.place(relx=marker_x, rely=0.5, anchor="center")
+
+        ctk.CTkLabel(
+            card,
+            text=f"${lower:,.2f}  —  ${upper:,.2f}",
+            text_color=MUTED,
+            font=ctk.CTkFont(size=11),
+        ).pack(anchor="w", padx=12)
+
+        meta = (
+            f"Edge {edge_pct:.1f}%  |  Fees ${fees_usd:,.2f}"
+            if not in_range
+            else f"Fees ${fees_usd:,.2f}  |  APR {float(row.get('apr_24h', 0) or 0):.1f}%"
+        )
+        ctk.CTkLabel(
+            card,
+            text=meta,
+            text_color=WARNING if not in_range else MUTED,
+            font=ctk.CTkFont(size=11),
+        ).pack(anchor="w", padx=12, pady=(2, 8))
+        return card
+
+    def _orca_positions_as_rows(self, snapshot: OrcaBandSnapshot) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for pos in snapshot.positions:
+            rows.append(
+                {
+                    "address": pos.address,
+                    "pair": pos.pool_label or snapshot.pool_label,
+                    "pool_address": pos.pool_address or snapshot.pool_address,
+                    "value_usd": float(pos.liquidity_usd or 0),
+                    "fees_usd": float(pos.fees_usd or 0),
+                    "in_range": bool(pos.in_range),
+                    "lower_price": float(pos.lower_price or 0),
+                    "upper_price": float(pos.upper_price or 0),
+                    "current_price": float(pos.current_price or snapshot.current_price or 0),
+                    "apr_24h": float(pos.apr_24h or snapshot.pool_apr_24h or 0),
+                    "apr_7d": float(pos.apr_7d or snapshot.pool_apr_7d or 0),
+                    "edge_pct": float(pos.edge_pct or 0),
+                }
+            )
+        rows.sort(key=lambda row: (row["in_range"], -row["edge_pct"] if not row["in_range"] else row["edge_pct"]))
+        return rows
+
+    def _render_hot_positions_panel(self, positions: list[dict[str, Any]]) -> None:
+        if not hasattr(self, "hot_positions_cards"):
+            return
+
+        for child in self.hot_positions_cards.winfo_children():
+            child.destroy()
+
+        pubkey = self.hot_wallet.get_pubkey().strip()
+        if pubkey:
+            lock = "unlocked" if self.hot_wallet.is_unlocked() else "locked"
+            short = f"{pubkey[:6]}…{pubkey[-4:]}"
+            self.hot_positions_wallet_label.configure(
+                text=f"Hot wallet {short}  ({lock})",
+                text_color=SUCCESS if self.hot_wallet.is_unlocked() else WARNING,
+            )
+        else:
+            self.hot_positions_wallet_label.configure(
+                text="Set up hot wallet on Orca LP tab",
+                text_color=MUTED,
+            )
+
+        total_value = sum(float(row.get("value_usd", 0) or 0) for row in positions)
+        in_count = sum(1 for row in positions if row.get("in_range"))
+        out_count = len(positions) - in_count
+
+        self.hot_positions_total_label.configure(text=f"${total_value:,.2f}")
+        self.hot_positions_in_label.configure(text=f"{in_count} in range")
+        if out_count:
+            self.hot_positions_out_label.configure(
+                text=f"{out_count} OUT OF BOUNDS",
+                text_color=DANGER,
+            )
+            self.hot_positions_oob_badge.configure(text=f" {out_count} need attention ")
+            self.hot_positions_oob_badge.pack(side="left", padx=(10, 0), before=self.hot_positions_wallet_label)
+        else:
+            self.hot_positions_out_label.configure(
+                text="0 out of bounds" if positions else "no positions",
+                text_color=MUTED,
+            )
+            self.hot_positions_oob_badge.pack_forget()
+
+        if not positions:
+            empty = ctk.CTkFrame(self.hot_positions_cards, fg_color=SECTION_BG, corner_radius=10)
+            empty.pack(fill="x", padx=4, pady=4)
+            ctk.CTkLabel(
+                empty,
+                text="No hot wallet bands yet — Orca LP tab: fund wallet, Refresh, then Create band",
+                text_color=MUTED,
+                font=ctk.CTkFont(size=14),
+            ).pack(padx=20, pady=18)
+            return
+
+        for row in positions:
+            self._make_visual_position_card(self.hot_positions_cards, row)
+
     def _build_tabs(self) -> None:
         self.tabs = ctk.CTkTabview(self, width=1220, height=700)
-        self.tabs.pack(fill="both", expand=True, padx=20, pady=(0, 20))
+        self.tabs.pack(fill="both", expand=True, padx=20, pady=(0, 8))
 
         self.overview_tab = self.tabs.add("Overview")
-        self.positions_tab = self.tabs.add("Orca Bands")
+        self.orca_tab = self.tabs.add("Orca LP")
+        self.positions_tab = self.tabs.add("Bands")
         self.metrics_tab = self.tabs.add("Metrics & Fees")
-        self.advisor_tab = self.tabs.add("AI Advisor")
         self.strategy_tab = self.tabs.add("SKR Strategy")
-        self.orca_tab = self.tabs.add("Orca SOL/USDC")
+        self.advisor_tab = self.tabs.add("AI Advisor")
         self.settings_tab = self.tabs.add("Settings")
 
         self._build_overview_tab()
+        self._build_orca_tab()
         self._build_positions_tab()
         self._build_metrics_tab()
-        self._build_advisor_tab()
         self._build_strategy_tab()
-        self._build_orca_tab()
+        self._build_advisor_tab()
         self._build_settings_tab()
 
     def _build_overview_tab(self) -> None:
@@ -212,7 +797,7 @@ class CLMMDashboardApp(ctk.CTk):
 
         self.overview_positions_frame = ctk.CTkScrollableFrame(
             self.overview_tab,
-            label_text="Orca SOL/USDC Bands",
+            label_text="Your Orca Bands",
             height=320,
         )
         self.overview_positions_frame.pack(fill="both", expand=True, padx=8, pady=8)
@@ -312,6 +897,39 @@ class CLMMDashboardApp(ctk.CTk):
             anchor="w",
         )
         self.position_detail_label.pack(fill="x", padx=12, pady=12)
+
+        actions = ctk.CTkFrame(self.positions_tab, fg_color=SECTION_BG, corner_radius=10)
+        actions.pack(fill="x", padx=8, pady=(0, 8))
+        actions_inner = ctk.CTkFrame(actions, fg_color="transparent")
+        actions_inner.pack(fill="x", padx=12, pady=10)
+        ctk.CTkLabel(
+            actions_inner,
+            text="Selected band actions",
+            font=ctk.CTkFont(weight="bold"),
+        ).pack(side="left", padx=(0, 12))
+        self.bands_close_button = ctk.CTkButton(
+            actions_inner,
+            text="Close selected",
+            width=120,
+            fg_color="#7f1d1d",
+            command=lambda: self._close_selected_band_from_table(reopen=False),
+        )
+        self.bands_close_button.pack(side="left", padx=(0, 6))
+        self.bands_reopen_button = ctk.CTkButton(
+            actions_inner,
+            text="Close & reopen",
+            width=130,
+            fg_color="#b45309",
+            command=lambda: self._close_selected_band_from_table(reopen=True),
+        )
+        self.bands_reopen_button.pack(side="left")
+        ctk.CTkLabel(
+            actions,
+            text="Unlock the hot wallet on the Orca LP tab. Out-of-bounds bands are good candidates to close.",
+            text_color=MUTED,
+            anchor="w",
+            justify="left",
+        ).pack(fill="x", padx=12, pady=(0, 10))
 
     def _build_metrics_tab(self) -> None:
         top = ctk.CTkFrame(self.metrics_tab, fg_color="transparent")
@@ -636,124 +1254,315 @@ class CLMMDashboardApp(ctk.CTk):
         )
         self.strategy_detail.configure(state="disabled")
 
-    def _build_orca_tab(self) -> None:
-        header = ctk.CTkFrame(self.orca_tab, fg_color=CARD_BG)
-        header.pack(fill="x", padx=8, pady=8)
+    def _orca_section(
+        self,
+        parent: ctk.CTkFrame,
+        step: str,
+        title: str,
+        subtitle: str = "",
+    ) -> ctk.CTkFrame:
+        card = ctk.CTkFrame(
+            parent,
+            fg_color=SECTION_BG,
+            corner_radius=10,
+            border_width=1,
+            border_color=SECTION_BORDER,
+        )
+        card.pack(fill="x", padx=2, pady=6)
 
+        header = ctk.CTkFrame(card, fg_color="transparent")
+        header.pack(fill="x", padx=14, pady=(12, 4))
         ctk.CTkLabel(
             header,
-            text="Orca SOL/USDC CLMM Band",
+            text=step,
+            width=30,
+            height=22,
+            corner_radius=6,
+            fg_color=ACCENT,
+            text_color="white",
+            font=ctk.CTkFont(size=11, weight="bold"),
+        ).pack(side="left", padx=(0, 10))
+        ctk.CTkLabel(header, text=title, font=ctk.CTkFont(size=14, weight="bold")).pack(side="left")
+        if subtitle:
+            ctk.CTkLabel(
+                card,
+                text=subtitle,
+                text_color=MUTED,
+                justify="left",
+                anchor="w",
+                wraplength=520,
+            ).pack(fill="x", padx=14, pady=(0, 8))
+
+        body = ctk.CTkFrame(card, fg_color="transparent")
+        body.pack(fill="x", padx=14, pady=(0, 12))
+        return body
+
+    def _build_orca_tab(self) -> None:
+        top = ctk.CTkFrame(self.orca_tab, fg_color=CARD_BG, corner_radius=12)
+        top.pack(fill="x", padx=8, pady=(8, 4))
+        top_head = ctk.CTkFrame(top, fg_color="transparent")
+        top_head.pack(fill="x", padx=14, pady=(12, 6))
+        ctk.CTkLabel(
+            top_head,
+            text="Orca LP Workflow",
             font=ctk.CTkFont(size=18, weight="bold"),
-        ).pack(anchor="w", padx=12, pady=(12, 4))
+        ).pack(side="left")
+        self.orca_status_label = ctk.CTkLabel(
+            top_head,
+            text="Not loaded yet",
+            text_color=MUTED,
+            anchor="e",
+        )
+        self.orca_status_label.pack(side="right", fill="x", expand=True, padx=(12, 0))
         ctk.CTkLabel(
-            header,
+            top,
             text=(
-                "Hot wallet (~$500 band only) signs locally for overnight auto-rebalance. "
-                "Keep SKR on your main Jupiter wallet. Manual create still works via browser if hot wallet is locked."
+                "Set up hot wallet → fund round-trip → refresh positions → create or close bands. "
+                "SKR stays on your main wallet; Orca bands use the hot wallet only."
             ),
             text_color=MUTED,
             justify="left",
             anchor="w",
-            wraplength=920,
-        ).pack(fill="x", padx=12, pady=(0, 8))
+            wraplength=1100,
+        ).pack(fill="x", padx=14, pady=(0, 12))
 
-        hot_row = ctk.CTkFrame(header, fg_color="#111827")
-        hot_row.pack(fill="x", padx=12, pady=(0, 8))
-        ctk.CTkLabel(
-            hot_row,
-            text="Hot wallet (auto-rebalance)",
-            font=ctk.CTkFont(weight="bold"),
-        ).pack(anchor="w", padx=10, pady=(8, 4))
-        hot_btn_row = ctk.CTkFrame(hot_row, fg_color="transparent")
-        hot_btn_row.pack(fill="x", padx=10, pady=(0, 4))
-        ctk.CTkButton(hot_btn_row, text="Generate", width=90, command=self._hot_wallet_generate).pack(
-            side="left", padx=(0, 6)
+        scroll = ctk.CTkScrollableFrame(self.orca_tab, label_text="", fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=8, pady=4)
+
+        columns = ctk.CTkFrame(scroll, fg_color="transparent")
+        columns.pack(fill="x")
+        columns.grid_columnconfigure(0, weight=1, uniform="orca_col")
+        columns.grid_columnconfigure(1, weight=1, uniform="orca_col")
+
+        left_col = ctk.CTkFrame(columns, fg_color="transparent")
+        left_col.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+        right_col = ctk.CTkFrame(columns, fg_color="transparent")
+        right_col.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+
+        wallet_body = self._orca_section(
+            left_col,
+            "1",
+            "Hot wallet",
+            "Local signing key for Orca bands and overnight auto-rebalance.",
         )
-        ctk.CTkButton(hot_btn_row, text="Import Key", width=90, command=self._hot_wallet_import).pack(
-            side="left", padx=(0, 6)
+        hot_btn_row = ctk.CTkFrame(wallet_body, fg_color="transparent")
+        hot_btn_row.pack(fill="x", pady=(0, 8))
+        for text, width, cmd, color in (
+            ("Generate", 88, self._hot_wallet_generate, ACCENT),
+            ("Import", 80, self._hot_wallet_import, "#374151"),
+            ("Unlock", 76, self._hot_wallet_unlock, "#166534"),
+            ("Lock", 64, self._hot_wallet_lock, "#374151"),
+            ("Remove", 80, self._hot_wallet_remove, "#7f1d1d"),
+        ):
+            ctk.CTkButton(hot_btn_row, text=text, width=width, command=cmd, fg_color=color).pack(
+                side="left", padx=(0, 6)
+            )
+        self.orca_hot_wallet_label = ctk.CTkLabel(
+            wallet_body,
+            text="Hot wallet: not set up",
+            justify="left",
+            anchor="w",
+            text_color=MUTED,
         )
-        ctk.CTkButton(hot_btn_row, text="Unlock", width=80, command=self._hot_wallet_unlock).pack(
-            side="left", padx=(0, 6)
+        self.orca_hot_wallet_label.pack(fill="x")
+
+        fund_body = self._orca_section(
+            left_col,
+            "2",
+            "Fund hot wallet",
+            "Test a small round-trip before depositing your full band amount.",
         )
+        transfer_controls = ctk.CTkFrame(fund_body, fg_color="transparent")
+        transfer_controls.pack(fill="x", pady=(0, 6))
+        ctk.CTkLabel(transfer_controls, text="Asset").grid(row=0, column=0, sticky="w", padx=(0, 8))
+        self.hot_transfer_asset = ctk.CTkComboBox(
+            transfer_controls,
+            values=["SOL", "USDC"],
+            width=90,
+            state="readonly",
+        )
+        self.hot_transfer_asset.set("SOL")
+        self.hot_transfer_asset.grid(row=0, column=1, sticky="w", padx=(0, 16))
+        ctk.CTkLabel(transfer_controls, text="Amount").grid(row=0, column=2, sticky="w", padx=(0, 8))
+        self.hot_transfer_amount_entry = ctk.CTkEntry(
+            transfer_controls,
+            width=110,
+            placeholder_text="e.g. 0.1",
+        )
+        self.hot_transfer_amount_entry.grid(row=0, column=3, sticky="w", padx=(0, 8))
         ctk.CTkButton(
-            hot_btn_row,
-            text="Lock",
-            width=70,
+            transfer_controls,
+            text="Max",
+            width=48,
+            command=self._fill_hot_transfer_max,
             fg_color="#374151",
-            command=self._hot_wallet_lock,
+        ).grid(row=0, column=4, sticky="w")
+
+        transfer_btns = ctk.CTkFrame(fund_body, fg_color="transparent")
+        transfer_btns.pack(fill="x")
+        ctk.CTkButton(
+            transfer_btns,
+            text="Fund from main wallet",
+            command=self._fund_hot_wallet,
+            fg_color=ACCENT,
         ).pack(side="left", padx=(0, 6))
         ctk.CTkButton(
-            hot_btn_row,
-            text="Remove",
-            width=80,
-            fg_color="#7f1d1d",
-            command=self._hot_wallet_remove,
+            transfer_btns,
+            text="Withdraw to main",
+            command=self._withdraw_hot_wallet,
+            fg_color="#166534",
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            transfer_btns,
+            text="Withdraw max",
+            command=self._withdraw_hot_wallet_max,
+            fg_color="#14532d",
         ).pack(side="left")
+
+        pool_body = self._orca_section(
+            right_col,
+            "3",
+            "Pool & positions",
+            "Refresh loads all Orca bands on the hot wallet. Out-of-bounds bands appear first.",
+        )
+        pool_actions = ctk.CTkFrame(pool_body, fg_color="transparent")
+        pool_actions.pack(fill="x", pady=(0, 8))
+        ctk.CTkButton(pool_actions, text="Refresh", width=90, command=self._refresh_orca_band).pack(
+            side="left", padx=(0, 8)
+        )
+        self.orca_summary_label = ctk.CTkLabel(
+            pool_actions,
+            text="Pool: — | Wallet: —",
+            justify="left",
+            anchor="w",
+            text_color=MUTED,
+        )
+        self.orca_summary_label.pack(side="left", fill="x", expand=True)
+
+        ctk.CTkLabel(pool_body, text="Select band", text_color=MUTED).pack(anchor="w", pady=(0, 4))
+        self.orca_position_menu = ctk.CTkOptionMenu(
+            pool_body,
+            values=["Refresh Orca data first"],
+            width=480,
+        )
+        self.orca_position_menu.set("Refresh Orca data first")
+        self.orca_position_menu.pack(fill="x", pady=(0, 8))
+
+        manage_btns = ctk.CTkFrame(pool_body, fg_color="transparent")
+        manage_btns.pack(fill="x")
+        self.orca_close_button = ctk.CTkButton(
+            manage_btns,
+            text="Close selected",
+            fg_color="#7f1d1d",
+            command=lambda: self._close_selected_orca_position(reopen=False),
+        )
+        self.orca_close_button.pack(side="left", padx=(0, 6))
+        self.orca_rebalance_selected_button = ctk.CTkButton(
+            manage_btns,
+            text="Close & reopen",
+            fg_color="#b45309",
+            command=lambda: self._close_selected_orca_position(reopen=True),
+        )
+        self.orca_rebalance_selected_button.pack(side="left")
+
+        create_body = self._orca_section(
+            right_col,
+            "4",
+            "Create new band",
+            "Opens a centered SOL/USDC band on your configured pool using hot-wallet funds.",
+        )
+        create_row = ctk.CTkFrame(create_body, fg_color="transparent")
+        create_row.pack(fill="x")
+        ctk.CTkLabel(create_row, text="SOL to deposit (0 = auto)").pack(side="left", padx=(0, 8))
+        self.orca_sol_deposit_entry = ctk.CTkEntry(create_row, width=100)
+        self.orca_sol_deposit_entry.insert(0, str(self.settings.get("orca_sol_deposit", 0) or 0))
+        self.orca_sol_deposit_entry.pack(side="left", padx=(0, 12))
+        self.orca_create_button = ctk.CTkButton(
+            create_row,
+            text="Create band",
+            command=self._create_orca_band,
+            fg_color="#166534",
+        )
+        self.orca_create_button.pack(side="left")
+
+        auto_body = self._orca_section(
+            scroll,
+            "5",
+            "Auto-rebalance (overnight)",
+            "Runs while this app is open. Hot wallet must stay unlocked.",
+        )
         self.orca_auto_switch = ctk.CTkSwitch(
-            hot_row,
-            text="Auto-rebalance while app is open (hot wallet must be unlocked)",
+            auto_body,
+            text="Enable auto-rebalance",
             command=self._toggle_orca_auto_rebalance,
         )
-        self.orca_auto_switch.pack(anchor="w", padx=10, pady=(4, 4))
+        self.orca_auto_switch.pack(anchor="w", pady=(0, 10))
         if int(self.settings.get("orca_auto_rebalance_enabled", 0)):
             self.orca_auto_switch.select()
 
-        timing_row = ctk.CTkFrame(hot_row, fg_color="transparent")
-        timing_row.pack(fill="x", padx=10, pady=(0, 4))
-        ctk.CTkLabel(
-            timing_row,
-            text="Auto-rebalance timing",
-            font=ctk.CTkFont(weight="bold"),
-        ).pack(anchor="w", pady=(0, 4))
-        timing_controls = ctk.CTkFrame(timing_row, fg_color="transparent")
-        timing_controls.pack(fill="x")
-        ctk.CTkLabel(timing_controls, text="Check every (sec):").pack(side="left", padx=(0, 6))
-        self.orca_auto_interval_entry = ctk.CTkEntry(timing_controls, width=70)
+        auto_grid = ctk.CTkFrame(auto_body, fg_color="transparent")
+        auto_grid.pack(fill="x")
+        auto_grid.grid_columnconfigure(1, weight=1)
+        auto_grid.grid_columnconfigure(3, weight=1)
+
+        ctk.CTkLabel(auto_grid, text="Timing", font=ctk.CTkFont(weight="bold")).grid(
+            row=0, column=0, columnspan=4, sticky="w", pady=(0, 6)
+        )
+        ctk.CTkLabel(auto_grid, text="Check every (sec)").grid(row=1, column=0, sticky="w", padx=(0, 8))
+        self.orca_auto_interval_entry = ctk.CTkEntry(auto_grid, width=72)
         self.orca_auto_interval_entry.insert(
             0, str(int(self.settings.get("orca_auto_rebalance_seconds", 300) or 300))
         )
-        self.orca_auto_interval_entry.pack(side="left", padx=(0, 12))
-        ctk.CTkLabel(timing_controls, text="Min hours between actions:").pack(side="left", padx=(0, 6))
-        self.orca_auto_cooldown_entry = ctk.CTkEntry(timing_controls, width=70)
+        self.orca_auto_interval_entry.grid(row=1, column=1, sticky="w", padx=(0, 16))
+        ctk.CTkLabel(auto_grid, text="Min hours between").grid(row=1, column=2, sticky="w", padx=(0, 8))
+        self.orca_auto_cooldown_entry = ctk.CTkEntry(auto_grid, width=72)
         self.orca_auto_cooldown_entry.insert(
             0, str(float(self.settings.get("orca_auto_min_hours_between", 1) or 1))
         )
-        self.orca_auto_cooldown_entry.pack(side="left", padx=(0, 12))
+        self.orca_auto_cooldown_entry.grid(row=1, column=3, sticky="w")
+
+        timing_btns = ctk.CTkFrame(auto_body, fg_color="transparent")
+        timing_btns.pack(fill="x", pady=(6, 10))
         self.orca_bypass_cooldown_switch = ctk.CTkSwitch(
-            timing_controls,
-            text="Override cooldown (allow immediate rebalance)",
+            timing_btns,
+            text="Override cooldown",
             command=self._toggle_orca_bypass_cooldown,
         )
-        self.orca_bypass_cooldown_switch.pack(side="left", padx=(0, 8))
+        self.orca_bypass_cooldown_switch.pack(side="left", padx=(0, 12))
         if int(self.settings.get("orca_auto_bypass_cooldown", 0)):
             self.orca_bypass_cooldown_switch.select()
         ctk.CTkButton(
-            timing_controls,
+            timing_btns,
             text="Apply timing",
             width=100,
             command=self._save_orca_rebalance_timing,
             fg_color="#374151",
         ).pack(side="left")
 
-        band_row = ctk.CTkFrame(hot_row, fg_color="transparent")
-        band_row.pack(fill="x", padx=10, pady=(0, 4))
-        ctk.CTkLabel(
-            band_row,
-            text="Band trigger",
-            font=ctk.CTkFont(weight="bold"),
-        ).pack(anchor="w", pady=(0, 4))
-        band_controls = ctk.CTkFrame(band_row, fg_color="transparent")
+        ctk.CTkLabel(auto_body, text="Triggers", font=ctk.CTkFont(weight="bold")).pack(anchor="w", pady=(0, 6))
+        trigger_row = ctk.CTkFrame(auto_body, fg_color="transparent")
+        trigger_row.pack(fill="x", pady=(0, 6))
+        self.orca_oob_only_switch = ctk.CTkSwitch(
+            trigger_row,
+            text="Only rebalance out-of-bounds bands",
+            command=self._toggle_orca_oob_only,
+        )
+        self.orca_oob_only_switch.pack(anchor="w", pady=(0, 6))
+        if int(self.settings.get("orca_auto_rebalance_oob_only", 1)):
+            self.orca_oob_only_switch.select()
+
+        band_controls = ctk.CTkFrame(auto_body, fg_color="transparent")
         band_controls.pack(fill="x")
         self.orca_tight_bands_switch = ctk.CTkSwitch(
             band_controls,
-            text="Use tight bands (4% width, 2% edge trigger)",
+            text="Tight bands (4% width)",
             command=self._toggle_orca_tight_bands,
         )
         self.orca_tight_bands_switch.pack(side="left", padx=(0, 12))
         if int(self.settings.get("orca_tight_bands", 0)):
             self.orca_tight_bands_switch.select()
-        ctk.CTkLabel(band_controls, text="Edge trigger %:").pack(side="left", padx=(0, 6))
-        self.orca_edge_entry = ctk.CTkEntry(band_controls, width=60)
+        ctk.CTkLabel(band_controls, text="Edge trigger %").pack(side="left", padx=(0, 6))
+        self.orca_edge_entry = ctk.CTkEntry(band_controls, width=56)
         default_edge = (
             float(self.settings.get("orca_tight_edge_pct", 2.0) or 2.0)
             if int(self.settings.get("orca_tight_bands", 0))
@@ -763,207 +1572,58 @@ class CLMMDashboardApp(ctk.CTk):
         self.orca_edge_entry.pack(side="left", padx=(0, 8))
         ctk.CTkButton(
             band_controls,
-            text="Apply trigger",
-            width=100,
+            text="Apply triggers",
+            width=110,
             command=self._save_orca_band_trigger,
             fg_color="#374151",
         ).pack(side="left")
         ctk.CTkLabel(
-            band_row,
-            text="Tight bands rebalance sooner but need enough SOL/USDC; minimum width is enforced at 3%.",
+            auto_body,
+            text="OOB-only mode ignores edge % for in-range bands. Tight bands need enough SOL/USDC (min 3% width).",
             text_color=MUTED,
             justify="left",
             anchor="w",
-            wraplength=900,
-        ).pack(fill="x", pady=(4, 0))
-        self.orca_oob_only_switch = ctk.CTkSwitch(
-            band_row,
-            text="Auto-rebalance out-of-bounds bands only (ignore edge % while in range)",
-            command=self._toggle_orca_oob_only,
-        )
-        self.orca_oob_only_switch.pack(anchor="w", padx=0, pady=(6, 0))
-        if int(self.settings.get("orca_auto_rebalance_oob_only", 1)):
-            self.orca_oob_only_switch.select()
+            wraplength=1000,
+        ).pack(fill="x", pady=(8, 0))
 
-        self.orca_hot_wallet_label = ctk.CTkLabel(
-            hot_row,
-            text="Hot wallet: not set up",
-            justify="left",
-            anchor="w",
-            text_color=MUTED,
-        )
-        self.orca_hot_wallet_label.pack(fill="x", padx=10, pady=(0, 8))
-
-        transfer_row = ctk.CTkFrame(hot_row, fg_color="transparent")
-        transfer_row.pack(fill="x", padx=10, pady=(0, 8))
-        ctk.CTkLabel(
-            transfer_row,
-            text="Fund / withdraw (test round-trip before band deposit)",
-            font=ctk.CTkFont(weight="bold"),
-        ).pack(anchor="w", pady=(0, 4))
-        transfer_controls = ctk.CTkFrame(transfer_row, fg_color="transparent")
-        transfer_controls.pack(fill="x")
-        ctk.CTkLabel(transfer_controls, text="Asset:").pack(side="left", padx=(0, 6))
-        self.hot_transfer_asset = ctk.CTkComboBox(
-            transfer_controls,
-            values=["SOL", "USDC"],
-            width=90,
-            state="readonly",
-        )
-        self.hot_transfer_asset.set("SOL")
-        self.hot_transfer_asset.pack(side="left", padx=(0, 8))
-        ctk.CTkLabel(transfer_controls, text="Amount:").pack(side="left", padx=(0, 6))
-        self.hot_transfer_amount_entry = ctk.CTkEntry(
-            transfer_controls,
-            width=120,
-            placeholder_text="e.g. 0.1",
-        )
-        self.hot_transfer_amount_entry.pack(side="left", padx=(0, 6))
-        ctk.CTkButton(
-            transfer_controls,
-            text="Max",
-            width=52,
-            command=self._fill_hot_transfer_max,
-            fg_color="#374151",
-        ).pack(side="left", padx=(0, 8))
-        ctk.CTkButton(
-            transfer_controls,
-            text="Fund from wallet",
-            width=130,
-            command=self._fund_hot_wallet,
-            fg_color=ACCENT,
-        ).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(
-            transfer_controls,
-            text="Withdraw to wallet",
-            width=140,
-            command=self._withdraw_hot_wallet,
-            fg_color="#166534",
-        ).pack(side="left", padx=(0, 6))
-        ctk.CTkButton(
-            transfer_controls,
-            text="Withdraw max",
-            width=110,
-            command=self._withdraw_hot_wallet_max,
-            fg_color="#14532d",
-        ).pack(side="left")
-        ctk.CTkLabel(
-            transfer_row,
-            text="Fund opens browser for your connected wallet to approve. Withdraw uses amount or Max (hot wallet must be unlocked).",
-            text_color=MUTED,
-            justify="left",
-            anchor="w",
-            wraplength=900,
-        ).pack(fill="x", pady=(4, 0))
-
-        row = ctk.CTkFrame(header, fg_color="transparent")
-        row.pack(fill="x", padx=12, pady=(0, 8))
-
-        ctk.CTkButton(row, text="Refresh Orca Data", command=self._refresh_orca_band).pack(side="left")
-        self.orca_create_button = ctk.CTkButton(
-            row,
-            text="Create Orca Band",
-            command=self._create_orca_band,
-            fg_color="#166534",
-        )
-        self.orca_create_button.pack(side="left", padx=8)
-        self.orca_status_label = ctk.CTkLabel(row, text="Not loaded yet", anchor="w")
-        self.orca_status_label.pack(side="left", padx=12)
-
-        amount_row = ctk.CTkFrame(header, fg_color="transparent")
-        amount_row.pack(fill="x", padx=12, pady=(0, 12))
-        ctk.CTkLabel(amount_row, text="SOL to use (0 = auto):").pack(side="left", padx=(0, 8))
-        self.orca_sol_deposit_entry = ctk.CTkEntry(amount_row, width=120)
-        self.orca_sol_deposit_entry.insert(0, str(self.settings.get("orca_sol_deposit", 0) or 0))
-        self.orca_sol_deposit_entry.pack(side="left")
-
-        self.orca_summary_label = ctk.CTkLabel(
-            header,
-            text="Pool: — | Wallet: —",
-            justify="left",
-            anchor="w",
-        )
-        self.orca_summary_label.pack(fill="x", padx=12, pady=(0, 8))
-
-        manage = ctk.CTkFrame(header, fg_color="#111827")
-        manage.pack(fill="x", padx=12, pady=(0, 8))
-        ctk.CTkLabel(
-            manage,
-            text="Close / rebalance a specific band",
-            font=ctk.CTkFont(weight="bold"),
-        ).pack(anchor="w", padx=10, pady=(8, 4))
-        manage_controls = ctk.CTkFrame(manage, fg_color="transparent")
-        manage_controls.pack(fill="x", padx=10, pady=(0, 4))
-        ctk.CTkLabel(manage_controls, text="Position:").pack(side="left", padx=(0, 6))
-        self.orca_position_menu = ctk.CTkOptionMenu(
-            manage_controls,
-            values=["Refresh Orca data first"],
-            width=520,
-        )
-        self.orca_position_menu.set("Refresh Orca data first")
-        self.orca_position_menu.pack(side="left", padx=(0, 8))
-        self.orca_close_button = ctk.CTkButton(
-            manage_controls,
-            text="Close selected",
-            width=120,
-            fg_color="#7f1d1d",
-            command=lambda: self._close_selected_orca_position(reopen=False),
-        )
-        self.orca_close_button.pack(side="left", padx=(0, 6))
-        self.orca_rebalance_selected_button = ctk.CTkButton(
-            manage_controls,
-            text="Close & reopen",
-            width=130,
-            fg_color="#b45309",
-            command=lambda: self._close_selected_orca_position(reopen=True),
-        )
-        self.orca_rebalance_selected_button.pack(side="left")
-        ctk.CTkLabel(
-            manage,
-            text=(
-                "Out-of-bounds bands are listed first. Close withdraws liquidity; "
-                "Close & reopen closes then opens a new band on your configured SOL/USDC pool."
-            ),
-            text_color=MUTED,
-            justify="left",
-            anchor="w",
-            wraplength=900,
-        ).pack(fill="x", padx=10, pady=(0, 8))
-
-        costs = ctk.CTkFrame(self.orca_tab, fg_color=CARD_BG)
-        costs.pack(fill="x", padx=8, pady=(0, 8))
+        costs = ctk.CTkFrame(self.orca_tab, fg_color=CARD_BG, corner_radius=12)
+        costs.pack(fill="x", padx=8, pady=(4, 4))
         cost_head = ctk.CTkFrame(costs, fg_color="transparent")
-        cost_head.pack(fill="x", padx=12, pady=(10, 2))
-        ctk.CTkLabel(
-            cost_head,
-            text="Rebalance Costs",
-            font=ctk.CTkFont(size=15, weight="bold"),
-        ).pack(side="left")
-        ctk.CTkButton(
-            cost_head, text="Refresh", width=80, command=self._refresh_cost_panel
-        ).pack(side="right")
+        cost_head.pack(fill="x", padx=14, pady=(10, 2))
+        ctk.CTkLabel(cost_head, text="Rebalance history", font=ctk.CTkFont(size=14, weight="bold")).pack(
+            side="left"
+        )
+        ctk.CTkButton(cost_head, text="Refresh", width=72, command=self._refresh_cost_panel).pack(side="right")
         self.orca_cost_summary = ctk.CTkLabel(
             costs,
             text="No rebalances recorded yet.",
             justify="left",
             anchor="w",
+            text_color=MUTED,
         )
-        self.orca_cost_summary.pack(fill="x", padx=12, pady=(0, 4))
+        self.orca_cost_summary.pack(fill="x", padx=14, pady=(0, 4))
         self.orca_cost_box = ctk.CTkTextbox(
-            costs, wrap="none", height=150, font=ctk.CTkFont(family="Courier New", size=12)
+            costs, wrap="none", height=110, font=ctk.CTkFont(family="Courier New", size=12)
         )
-        self.orca_cost_box.pack(fill="x", padx=12, pady=(0, 10))
+        self.orca_cost_box.pack(fill="x", padx=14, pady=(0, 10))
         self.orca_cost_box.configure(state="disabled")
 
-        self.orca_detail = ctk.CTkTextbox(self.orca_tab, wrap="word", height=320)
-        self.orca_detail.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        detail_wrap = ctk.CTkFrame(self.orca_tab, fg_color=CARD_BG, corner_radius=12)
+        detail_wrap.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        ctk.CTkLabel(
+            detail_wrap,
+            text="Deposit plan & position details",
+            font=ctk.CTkFont(size=14, weight="bold"),
+        ).pack(anchor="w", padx=14, pady=(10, 4))
+        self.orca_detail = ctk.CTkTextbox(detail_wrap, wrap="word", height=200)
+        self.orca_detail.pack(fill="both", expand=True, padx=14, pady=(0, 12))
         self.orca_detail.insert(
             "1.0",
-            "1) Generate or import a hot wallet, unlock with password.\n"
-            "2) Connect your main wallet in the header, then use Fund from wallet to test a small transfer.\n"
-            "3) Use Withdraw to wallet to confirm you can get funds back before depositing the full band.\n"
-            "4) Enable auto-rebalance and leave this app open.\n"
-            "5) Refresh Orca Data uses the hot wallet. Create Orca Band uses local signing when unlocked.\n",
+            "Workflow:\n"
+            "1) Set up and unlock hot wallet\n"
+            "2) Fund a small test amount from your main wallet, then withdraw to confirm\n"
+            "3) Refresh to load positions — pick an out-of-bounds band to close if needed\n"
+            "4) Create a new band or enable auto-rebalance for overnight\n",
         )
         self.orca_detail.configure(state="disabled")
         self._sync_hot_wallet_ui()
@@ -1343,6 +2003,7 @@ class CLMMDashboardApp(ctk.CTk):
         self.orca_service.refresh_settings(updated)
         self.orca_opener.refresh_settings(updated)
         self.wallet_transfer.refresh_settings(updated)
+        self.wallet_capital.refresh_settings(updated)
         self.orca_auto.refresh_settings(updated)
         ctk.set_appearance_mode(updated.get("theme", "dark"))
         self._schedule_auto_refresh()
@@ -1369,14 +2030,20 @@ class CLMMDashboardApp(ctk.CTk):
                     wallet,
                     hot_wallet=hot_wallet,
                 )
-                self.after(0, lambda: self._on_refresh_complete(summary, None))
+                capital = self._fetch_capital_overview(hot_lp_usd=summary.orca_value_usd)
+                self.after(0, lambda: self._on_refresh_complete(summary, capital, None))
             except Exception as exc:
                 logger.exception("Refresh failed")
-                self.after(0, lambda: self._on_refresh_complete(None, exc))
+                self.after(0, lambda: self._on_refresh_complete(None, None, exc))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _on_refresh_complete(self, summary: PortfolioSummary | None, error: Exception | None) -> None:
+    def _on_refresh_complete(
+        self,
+        summary: PortfolioSummary | None,
+        capital: CapitalOverview | None,
+        error: Exception | None,
+    ) -> None:
         self._refreshing = False
         self.refresh_button.configure(state="normal")
 
@@ -1389,6 +2056,7 @@ class CLMMDashboardApp(ctk.CTk):
 
         assert summary is not None
         self.portfolio = summary
+        self._render_capital_panel(capital)
         self._update_overview(summary)
         self._update_positions_table(summary)
         self._update_metrics_tab(summary)
@@ -1413,39 +2081,36 @@ class CLMMDashboardApp(ctk.CTk):
             self.overview_errors.insert("end", "\n".join(summary.errors))
         self.overview_errors.configure(state="disabled")
 
+        positions = sorted(
+            summary.orca_positions,
+            key=lambda row: (
+                row.get("in_range"),
+                -float(row.get("edge_pct", 0) or 0) if not row.get("in_range") else float(row.get("edge_pct", 0) or 0),
+            ),
+        )
+        self._hot_positions_cache = positions
+        self._render_hot_positions_panel(positions)
+
         for child in self.overview_positions_frame.winfo_children():
             child.destroy()
 
-        if not summary.orca_positions:
+        if not positions:
             ctk.CTkLabel(
                 self.overview_positions_frame,
-                text=(
-                    "No Orca SOL/USDC band on the hot wallet yet. "
-                    "Use the Orca tab to fund, create a band, then Refresh."
-                ),
+                text="Bands appear in the Hot Wallet Positions panel above once funded.",
                 text_color=MUTED,
                 wraplength=900,
                 justify="left",
             ).pack(anchor="w", padx=8, pady=8)
             return
 
-        for row in summary.orca_positions[:6]:
-                status = "IN" if row.get("in_range") else "OUT"
-                color = SUCCESS if row.get("in_range") else DANGER
-                text = (
-                    f"Orca {row.get('pair', 'SOL/USDC')}  |  ${float(row.get('value_usd', 0)):,.2f}  |  "
-                    f"Pool APR 24h {float(row.get('apr_24h', 0)):.2f}%  |  "
-                    f"7d avg {float(row.get('apr_7d', 0)):.2f}%  |  "
-                    f"Fees ${float(row.get('fees_usd', 0)):,.2f}  |  "
-                    f"Range {float(row.get('lower_price', 0)):.2f}–{float(row.get('upper_price', 0)):.2f}  |  "
-                    f"{status}"
-                )
-                ctk.CTkLabel(
-                    self.overview_positions_frame,
-                    text=text,
-                    text_color=color if not row.get("in_range") else "white",
-                    anchor="w",
-                ).pack(fill="x", padx=8, pady=4)
+        grid = ctk.CTkFrame(self.overview_positions_frame, fg_color="transparent")
+        grid.pack(fill="x", padx=4, pady=4)
+        for idx, row in enumerate(positions[:6]):
+            cell = ctk.CTkFrame(grid, fg_color="transparent")
+            cell.grid(row=idx // 2, column=idx % 2, padx=6, pady=6, sticky="nsew")
+            grid.grid_columnconfigure(idx % 2, weight=1)
+            self._make_visual_position_card(cell, row, pack_side="top")
 
     def _update_positions_table(self, summary: PortfolioSummary) -> None:
         for item in self.positions_tree.get_children():
@@ -1470,10 +2135,21 @@ class CLMMDashboardApp(ctk.CTk):
                     f"{float(row.get('apr_7d', 0)):.2f}%",
                 ),
             )
+        self._sync_band_action_buttons()
+
+    def _sync_band_action_buttons(self) -> None:
+        if not hasattr(self, "bands_close_button"):
+            return
+        unlocked = self.hot_wallet.is_unlocked()
+        has_row = bool(self.positions_tree.selection()) if hasattr(self, "positions_tree") else False
+        state = "normal" if unlocked and has_row else "disabled"
+        self.bands_close_button.configure(state=state)
+        self.bands_reopen_button.configure(state=state)
 
     def _on_position_selected(self, _event: Any = None) -> None:
         selected = self.positions_tree.selection()
         if not selected or not self.portfolio:
+            self._sync_band_action_buttons()
             return
         address = selected[0]
         row = next(
@@ -1484,11 +2160,12 @@ class CLMMDashboardApp(ctk.CTk):
             return
         edge_pct = float(self.settings.get("rebalance_edge_pct", 5.0))
         nearest_edge = float(row.get("edge_pct", 0) or 0)
-        rebalance_hint = (
-            "Consider rebalance soon."
-            if nearest_edge <= edge_pct
-            else "Range looks comfortable."
-        )
+        if not row.get("in_range"):
+            rebalance_hint = "Out of bounds — close or rebalance from Orca LP tab."
+        elif nearest_edge <= edge_pct:
+            rebalance_hint = "Near edge — consider rebalancing soon."
+        else:
+            rebalance_hint = "Range looks comfortable."
         pool_addr = str(row.get("pool_address", "") or "").strip()
         pool_line = f"Pool: {row.get('pair', 'SOL/USDC')}"
         if pool_addr:
@@ -1505,6 +2182,7 @@ class CLMMDashboardApp(ctk.CTk):
             f"Nearest edge: {nearest_edge:.2f}%  |  {rebalance_hint}"
         )
         self.position_detail_label.configure(text=detail)
+        self._sync_band_action_buttons()
 
     def _update_metrics_tab(self, summary: PortfolioSummary) -> None:
         total_fees = summary.total_fees_usd + summary.total_rewards_usd
@@ -2300,6 +2978,8 @@ class CLMMDashboardApp(ctk.CTk):
         if pubkey and pubkey != str(self.settings.get("orca_hot_wallet_pubkey", "")).strip():
             self.settings["orca_hot_wallet_pubkey"] = pubkey
             save_settings(self.settings)
+        self._render_hot_positions_panel(self._hot_positions_cache)
+        self._sync_capital_hot_wallet_controls()
         self._refresh_cost_panel()
 
     def _refresh_cost_panel(self) -> None:
@@ -2351,6 +3031,7 @@ class CLMMDashboardApp(ctk.CTk):
             messagebox.showerror("Hot Wallet", message)
             return
         self._sync_hot_wallet_ui()
+        self._sync_capital_hot_wallet_controls()
         messagebox.showinfo(
             "Hot Wallet Created",
             f"New hot wallet:\n{message}\n\n"
@@ -2374,6 +3055,7 @@ class CLMMDashboardApp(ctk.CTk):
             messagebox.showerror("Hot Wallet", message)
             return
         self._sync_hot_wallet_ui()
+        self._sync_capital_hot_wallet_controls()
         messagebox.showinfo("Hot Wallet Imported", f"Saved hot wallet:\n{message}")
 
     def _hot_wallet_unlock(self) -> None:
@@ -2390,12 +3072,16 @@ class CLMMDashboardApp(ctk.CTk):
         self._sync_hot_wallet_ui()
         self._schedule_orca_auto_rebalance()
         self._update_orca_position_menu(self._orca_snapshot)
+        self._sync_band_action_buttons()
+        self._sync_capital_hot_wallet_controls()
         self.orca_status_label.configure(text="Hot wallet unlocked — auto-rebalance ready.", text_color=SUCCESS)
 
     def _hot_wallet_lock(self) -> None:
         self.hot_wallet.lock()
         self._sync_hot_wallet_ui()
         self._update_orca_position_menu(self._orca_snapshot)
+        self._sync_band_action_buttons()
+        self._sync_capital_hot_wallet_controls()
         self.orca_status_label.configure(text="Hot wallet locked.", text_color=MUTED)
 
     def _hot_wallet_remove(self) -> None:
@@ -2410,6 +3096,7 @@ class CLMMDashboardApp(ctk.CTk):
         self.settings["orca_hot_wallet_pubkey"] = ""
         save_settings(self.settings)
         self._sync_hot_wallet_ui()
+        self._sync_capital_hot_wallet_controls()
 
     def _orca_runtime_settings(self) -> dict[str, Any]:
         draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings.copy()
@@ -2874,9 +3561,14 @@ class CLMMDashboardApp(ctk.CTk):
             self.orca_create_button.configure(state="normal")
         if error or snapshot is None:
             self.orca_status_label.configure(text=f"Error: {error}", text_color=DANGER)
+            if error:
+                self._render_hot_positions_panel(self._hot_positions_cache)
             return
 
         self._orca_snapshot = snapshot
+        self._last_sol_price_usd = float(snapshot.current_price or 0)
+        hot_lp_usd = sum(float(pos.liquidity_usd or 0) for pos in snapshot.positions)
+        self._refresh_capital_async(hot_lp_usd=hot_lp_usd, sol_price_usd=self._last_sol_price_usd)
         pos_count = len(snapshot.positions)
         self.orca_status_label.configure(
             text=f"Updated {snapshot.fetched_at} — {pos_count} Orca position(s)",
@@ -2954,6 +3646,9 @@ class CLMMDashboardApp(ctk.CTk):
         self.orca_detail.insert("1.0", "\n".join(lines))
         self.orca_detail.configure(state="disabled")
         self._update_orca_position_menu(snapshot)
+        rows = self._orca_positions_as_rows(snapshot)
+        self._hot_positions_cache = rows
+        self._render_hot_positions_panel(rows)
 
     @staticmethod
     def _orca_position_label(pos: OrcaPositionView) -> str:
@@ -3000,16 +3695,62 @@ class CLMMDashboardApp(ctk.CTk):
         label = self.orca_position_menu.get().strip()
         return self._orca_position_lookup.get(label)
 
+    @staticmethod
+    def _position_view_from_row(row: dict[str, Any], *, default_pool: str = "") -> OrcaPositionView | None:
+        address = str(row.get("address", "")).strip()
+        pool_address = str(row.get("pool_address", "") or default_pool).strip()
+        if not address:
+            return None
+        return OrcaPositionView(
+            address=address,
+            pool_address=pool_address,
+            lower_price=float(row.get("lower_price", 0) or 0),
+            upper_price=float(row.get("upper_price", 0) or 0),
+            current_price=0.0,
+            in_range=bool(row.get("in_range")),
+            edge_pct=float(row.get("edge_pct", 0) or 0),
+            liquidity_usd=float(row.get("value_usd", 0) or 0),
+            fees_usd=float(row.get("fees_usd", 0) or 0),
+            mint_a=SOL_MINT,
+            mint_b=USDC_MINT,
+            pool_label=str(row.get("pair", "SOL/USDC")),
+        )
+
+    def _selected_band_row(self) -> dict[str, Any] | None:
+        selected = self.positions_tree.selection()
+        if not selected or not self.portfolio:
+            return None
+        address = selected[0]
+        return next(
+            (p for p in self.portfolio.orca_positions if str(p.get("address", "")) == address),
+            None,
+        )
+
+    def _close_selected_band_from_table(self, *, reopen: bool) -> None:
+        row = self._selected_band_row()
+        if not row:
+            messagebox.showinfo("Select Band", "Select a row in the table first.")
+            return
+        default_pool = str(self.settings.get("orca_sol_usdc_pool", "")).strip()
+        position = self._position_view_from_row(row, default_pool=default_pool)
+        if not position:
+            messagebox.showwarning("Band", "Could not resolve position details.")
+            return
+        self._execute_close_position(position, reopen=reopen)
+
     def _close_selected_orca_position(self, *, reopen: bool) -> None:
+        position = self._selected_orca_position()
+        if not position:
+            messagebox.showinfo("Select Position", "Refresh Orca data and pick a band from the dropdown.")
+            return
+        self._execute_close_position(position, reopen=reopen)
+
+    def _execute_close_position(self, position: OrcaPositionView, *, reopen: bool) -> None:
         if not self.hot_wallet.is_unlocked():
             messagebox.showwarning(
                 "Unlock Hot Wallet",
                 "Unlock the hot wallet to close or rebalance bands locally.",
             )
-            return
-        position = self._selected_orca_position()
-        if not position:
-            messagebox.showinfo("Select Position", "Refresh Orca data and pick a band from the dropdown.")
             return
 
         pool = position.pool_label or "band"
@@ -3027,8 +3768,12 @@ class CLMMDashboardApp(ctk.CTk):
 
         draft = self._orca_runtime_settings()
         self.orca_auto.refresh_settings(draft)
-        self.orca_close_button.configure(state="disabled")
-        self.orca_rebalance_selected_button.configure(state="disabled")
+        if hasattr(self, "orca_close_button"):
+            self.orca_close_button.configure(state="disabled")
+            self.orca_rebalance_selected_button.configure(state="disabled")
+        if hasattr(self, "bands_close_button"):
+            self.bands_close_button.configure(state="disabled")
+            self.bands_reopen_button.configure(state="disabled")
         self.orca_status_label.configure(
             text=f"{'Rebalancing' if reopen else 'Closing'} {pool}…",
             text_color=WARNING,
@@ -3047,6 +3792,7 @@ class CLMMDashboardApp(ctk.CTk):
 
     def _on_manual_close_complete(self, result: AutoRebalanceResult | None, error: Exception | None) -> None:
         self._update_orca_position_menu(self._orca_snapshot)
+        self._sync_band_action_buttons()
         if error:
             self.orca_status_label.configure(text=f"Failed: {error}", text_color=DANGER)
             messagebox.showerror("Orca Band", str(error))

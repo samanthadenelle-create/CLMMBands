@@ -160,6 +160,10 @@ class TaRangeService:
         multiplier = float(self.settings.get("ta_vol_multiplier", 2.0) or 2.0)
         min_pct = float(self.settings.get("ta_band_min_pct", 6.0) or 6.0)
         max_pct = float(self.settings.get("ta_band_max_pct", 30.0) or 30.0)
+        if bool(int(self.settings.get("orca_tight_bands", 0) or 0)):
+            min_pct = min(min_pct, 4.0)
+            max_pct = min(max_pct, 8.0)
+        min_pct = max(min_pct, 3.0)
 
         candles, source, warnings = self._fetch_candles(lookback)
         if len(candles) < 5 or price <= 0:

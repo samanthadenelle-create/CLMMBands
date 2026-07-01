@@ -27,8 +27,13 @@ from src.services.hot_wallet_store import HotWalletStore
 from src.services.orca_auto_rebalance_service import AutoRebalanceResult, OrcaAutoRebalanceService
 from src.services.orca_auto_state import load_orca_auto_state, rebalance_cost_summary
 from src.services.rotation_state import load_rotation_state
-from src.services.orca_band_service import OrcaBandService, OrcaBandSnapshot
+from src.services.orca_band_service import OrcaBandService, OrcaBandSnapshot, OrcaPositionView
 from src.services.orca_position_opener import OrcaPositionOpener
+from src.services.wallet_transfer_service import (
+    WalletTransferService,
+    format_token_amount,
+    resolve_transfer_amount,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -59,10 +64,12 @@ class CLMMDashboardApp(ctk.CTk):
         self.wallet_service = WalletConnectService(self.settings)
         self.orca_service = OrcaBandService(self.settings)
         self.orca_opener = OrcaPositionOpener(self.settings)
+        self.wallet_transfer = WalletTransferService(self.settings)
         self.hot_wallet = HotWalletStore()
         self.orca_auto = OrcaAutoRebalanceService(self.settings, hot_wallet=self.hot_wallet)
         self.portfolio: PortfolioSummary | None = None
         self._orca_snapshot: OrcaBandSnapshot | None = None
+        self._orca_position_lookup: dict[str, OrcaPositionView] = {}
         self._last_rotation_eval: Any = None
         self._last_staking_snapshot: Any = None
         self._last_unstake_rec: Any = None
@@ -80,6 +87,7 @@ class CLMMDashboardApp(ctk.CTk):
         self._broadcast_hard_timeout_job: str | None = None
         self._broadcast_finished = False
         self._after_swap_open = False
+        self._sign_action = "refresh_orca"
         self._orca_refreshing = False
         self._orca_refresh_timeout_job: str | None = None
         self._orca_auto_job: str | None = None
@@ -164,7 +172,7 @@ class CLMMDashboardApp(ctk.CTk):
         self.tabs.pack(fill="both", expand=True, padx=20, pady=(0, 20))
 
         self.overview_tab = self.tabs.add("Overview")
-        self.positions_tab = self.tabs.add("Positions")
+        self.positions_tab = self.tabs.add("Orca Bands")
         self.metrics_tab = self.tabs.add("Metrics & Fees")
         self.advisor_tab = self.tabs.add("AI Advisor")
         self.strategy_tab = self.tabs.add("SKR Strategy")
@@ -185,12 +193,12 @@ class CLMMDashboardApp(ctk.CTk):
 
         self.card_labels: dict[str, ctk.CTkLabel] = {}
         card_defs = [
-            ("total_value", "Total CLMM Value", "$0.00"),
-            ("total_fees", "Fees Harvested", "$0.00"),
-            ("avg_apr", "Weighted APR (7d)", "0.00%"),
-            ("in_range", "In-Range (7d est.)", "0.00%"),
-            ("total_pnl", "Total PnL", "$0.00"),
-            ("positions_count", "Active Positions", "0"),
+            ("total_value", "Orca Band Value", "$0.00"),
+            ("avg_apr_24h", "Pool Fee APR (24h)", "0.00%"),
+            ("avg_apr", "Pool Fee APR (7d avg)", "0.00%"),
+            ("total_fees", "Unclaimed + Harvested Fees", "$0.00"),
+            ("in_range", "In Range Now", "0.00%"),
+            ("positions_count", "Orca Bands", "0"),
         ]
         for idx, (key, title, default) in enumerate(card_defs):
             card = self._make_card(self.overview_cards, title, default)
@@ -204,7 +212,7 @@ class CLMMDashboardApp(ctk.CTk):
 
         self.overview_positions_frame = ctk.CTkScrollableFrame(
             self.overview_tab,
-            label_text="Top Positions",
+            label_text="Orca SOL/USDC Bands",
             height=320,
         )
         self.overview_positions_frame.pack(fill="both", expand=True, padx=8, pady=8)
@@ -243,16 +251,14 @@ class CLMMDashboardApp(ctk.CTk):
 
         columns = (
             "pair",
-            "dex",
             "lower",
             "upper",
-            "price",
             "in_range",
+            "edge",
             "value",
-            "deposited",
             "fees",
-            "pnl",
-            "il",
+            "apr_24h",
+            "apr_7d",
         )
         self.positions_tree = ttk.Treeview(
             self.positions_tab,
@@ -262,29 +268,25 @@ class CLMMDashboardApp(ctk.CTk):
         )
         headings = {
             "pair": "Pair",
-            "dex": "DEX",
             "lower": "Lower",
             "upper": "Upper",
-            "price": "Price",
             "in_range": "In Range",
+            "edge": "Edge %",
             "value": "Value",
-            "deposited": "Deposited",
             "fees": "Fees",
-            "pnl": "PnL",
-            "il": "Est. IL",
+            "apr_24h": "APR 24h",
+            "apr_7d": "APR 7d",
         }
         widths = {
-            "pair": 110,
-            "dex": 80,
+            "pair": 100,
             "lower": 90,
             "upper": 90,
-            "price": 90,
             "in_range": 90,
+            "edge": 70,
             "value": 90,
-            "deposited": 90,
             "fees": 80,
-            "pnl": 80,
-            "il": 80,
+            "apr_24h": 80,
+            "apr_7d": 80,
         }
         for col in columns:
             self.positions_tree.heading(col, text=headings[col])
@@ -305,7 +307,7 @@ class CLMMDashboardApp(ctk.CTk):
         detail_frame.pack(fill="x", padx=8, pady=(0, 8))
         self.position_detail_label = ctk.CTkLabel(
             detail_frame,
-            text="Select a position for details.",
+            text="Select an Orca band for details.",
             justify="left",
             anchor="w",
         )
@@ -695,6 +697,94 @@ class CLMMDashboardApp(ctk.CTk):
         self.orca_auto_switch.pack(anchor="w", padx=10, pady=(4, 4))
         if int(self.settings.get("orca_auto_rebalance_enabled", 0)):
             self.orca_auto_switch.select()
+
+        timing_row = ctk.CTkFrame(hot_row, fg_color="transparent")
+        timing_row.pack(fill="x", padx=10, pady=(0, 4))
+        ctk.CTkLabel(
+            timing_row,
+            text="Auto-rebalance timing",
+            font=ctk.CTkFont(weight="bold"),
+        ).pack(anchor="w", pady=(0, 4))
+        timing_controls = ctk.CTkFrame(timing_row, fg_color="transparent")
+        timing_controls.pack(fill="x")
+        ctk.CTkLabel(timing_controls, text="Check every (sec):").pack(side="left", padx=(0, 6))
+        self.orca_auto_interval_entry = ctk.CTkEntry(timing_controls, width=70)
+        self.orca_auto_interval_entry.insert(
+            0, str(int(self.settings.get("orca_auto_rebalance_seconds", 300) or 300))
+        )
+        self.orca_auto_interval_entry.pack(side="left", padx=(0, 12))
+        ctk.CTkLabel(timing_controls, text="Min hours between actions:").pack(side="left", padx=(0, 6))
+        self.orca_auto_cooldown_entry = ctk.CTkEntry(timing_controls, width=70)
+        self.orca_auto_cooldown_entry.insert(
+            0, str(float(self.settings.get("orca_auto_min_hours_between", 1) or 1))
+        )
+        self.orca_auto_cooldown_entry.pack(side="left", padx=(0, 12))
+        self.orca_bypass_cooldown_switch = ctk.CTkSwitch(
+            timing_controls,
+            text="Override cooldown (allow immediate rebalance)",
+            command=self._toggle_orca_bypass_cooldown,
+        )
+        self.orca_bypass_cooldown_switch.pack(side="left", padx=(0, 8))
+        if int(self.settings.get("orca_auto_bypass_cooldown", 0)):
+            self.orca_bypass_cooldown_switch.select()
+        ctk.CTkButton(
+            timing_controls,
+            text="Apply timing",
+            width=100,
+            command=self._save_orca_rebalance_timing,
+            fg_color="#374151",
+        ).pack(side="left")
+
+        band_row = ctk.CTkFrame(hot_row, fg_color="transparent")
+        band_row.pack(fill="x", padx=10, pady=(0, 4))
+        ctk.CTkLabel(
+            band_row,
+            text="Band trigger",
+            font=ctk.CTkFont(weight="bold"),
+        ).pack(anchor="w", pady=(0, 4))
+        band_controls = ctk.CTkFrame(band_row, fg_color="transparent")
+        band_controls.pack(fill="x")
+        self.orca_tight_bands_switch = ctk.CTkSwitch(
+            band_controls,
+            text="Use tight bands (4% width, 2% edge trigger)",
+            command=self._toggle_orca_tight_bands,
+        )
+        self.orca_tight_bands_switch.pack(side="left", padx=(0, 12))
+        if int(self.settings.get("orca_tight_bands", 0)):
+            self.orca_tight_bands_switch.select()
+        ctk.CTkLabel(band_controls, text="Edge trigger %:").pack(side="left", padx=(0, 6))
+        self.orca_edge_entry = ctk.CTkEntry(band_controls, width=60)
+        default_edge = (
+            float(self.settings.get("orca_tight_edge_pct", 2.0) or 2.0)
+            if int(self.settings.get("orca_tight_bands", 0))
+            else float(self.settings.get("rebalance_edge_pct", 5.0) or 5.0)
+        )
+        self.orca_edge_entry.insert(0, str(default_edge))
+        self.orca_edge_entry.pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            band_controls,
+            text="Apply trigger",
+            width=100,
+            command=self._save_orca_band_trigger,
+            fg_color="#374151",
+        ).pack(side="left")
+        ctk.CTkLabel(
+            band_row,
+            text="Tight bands rebalance sooner but need enough SOL/USDC; minimum width is enforced at 3%.",
+            text_color=MUTED,
+            justify="left",
+            anchor="w",
+            wraplength=900,
+        ).pack(fill="x", pady=(4, 0))
+        self.orca_oob_only_switch = ctk.CTkSwitch(
+            band_row,
+            text="Auto-rebalance out-of-bounds bands only (ignore edge % while in range)",
+            command=self._toggle_orca_oob_only,
+        )
+        self.orca_oob_only_switch.pack(anchor="w", padx=0, pady=(6, 0))
+        if int(self.settings.get("orca_auto_rebalance_oob_only", 1)):
+            self.orca_oob_only_switch.select()
+
         self.orca_hot_wallet_label = ctk.CTkLabel(
             hot_row,
             text="Hot wallet: not set up",
@@ -703,6 +793,68 @@ class CLMMDashboardApp(ctk.CTk):
             text_color=MUTED,
         )
         self.orca_hot_wallet_label.pack(fill="x", padx=10, pady=(0, 8))
+
+        transfer_row = ctk.CTkFrame(hot_row, fg_color="transparent")
+        transfer_row.pack(fill="x", padx=10, pady=(0, 8))
+        ctk.CTkLabel(
+            transfer_row,
+            text="Fund / withdraw (test round-trip before band deposit)",
+            font=ctk.CTkFont(weight="bold"),
+        ).pack(anchor="w", pady=(0, 4))
+        transfer_controls = ctk.CTkFrame(transfer_row, fg_color="transparent")
+        transfer_controls.pack(fill="x")
+        ctk.CTkLabel(transfer_controls, text="Asset:").pack(side="left", padx=(0, 6))
+        self.hot_transfer_asset = ctk.CTkComboBox(
+            transfer_controls,
+            values=["SOL", "USDC"],
+            width=90,
+            state="readonly",
+        )
+        self.hot_transfer_asset.set("SOL")
+        self.hot_transfer_asset.pack(side="left", padx=(0, 8))
+        ctk.CTkLabel(transfer_controls, text="Amount:").pack(side="left", padx=(0, 6))
+        self.hot_transfer_amount_entry = ctk.CTkEntry(
+            transfer_controls,
+            width=120,
+            placeholder_text="e.g. 0.1",
+        )
+        self.hot_transfer_amount_entry.pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            transfer_controls,
+            text="Max",
+            width=52,
+            command=self._fill_hot_transfer_max,
+            fg_color="#374151",
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            transfer_controls,
+            text="Fund from wallet",
+            width=130,
+            command=self._fund_hot_wallet,
+            fg_color=ACCENT,
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            transfer_controls,
+            text="Withdraw to wallet",
+            width=140,
+            command=self._withdraw_hot_wallet,
+            fg_color="#166534",
+        ).pack(side="left", padx=(0, 6))
+        ctk.CTkButton(
+            transfer_controls,
+            text="Withdraw max",
+            width=110,
+            command=self._withdraw_hot_wallet_max,
+            fg_color="#14532d",
+        ).pack(side="left")
+        ctk.CTkLabel(
+            transfer_row,
+            text="Fund opens browser for your connected wallet to approve. Withdraw uses amount or Max (hot wallet must be unlocked).",
+            text_color=MUTED,
+            justify="left",
+            anchor="w",
+            wraplength=900,
+        ).pack(fill="x", pady=(4, 0))
 
         row = ctk.CTkFrame(header, fg_color="transparent")
         row.pack(fill="x", padx=12, pady=(0, 8))
@@ -733,6 +885,51 @@ class CLMMDashboardApp(ctk.CTk):
         )
         self.orca_summary_label.pack(fill="x", padx=12, pady=(0, 8))
 
+        manage = ctk.CTkFrame(header, fg_color="#111827")
+        manage.pack(fill="x", padx=12, pady=(0, 8))
+        ctk.CTkLabel(
+            manage,
+            text="Close / rebalance a specific band",
+            font=ctk.CTkFont(weight="bold"),
+        ).pack(anchor="w", padx=10, pady=(8, 4))
+        manage_controls = ctk.CTkFrame(manage, fg_color="transparent")
+        manage_controls.pack(fill="x", padx=10, pady=(0, 4))
+        ctk.CTkLabel(manage_controls, text="Position:").pack(side="left", padx=(0, 6))
+        self.orca_position_menu = ctk.CTkOptionMenu(
+            manage_controls,
+            values=["Refresh Orca data first"],
+            width=520,
+        )
+        self.orca_position_menu.set("Refresh Orca data first")
+        self.orca_position_menu.pack(side="left", padx=(0, 8))
+        self.orca_close_button = ctk.CTkButton(
+            manage_controls,
+            text="Close selected",
+            width=120,
+            fg_color="#7f1d1d",
+            command=lambda: self._close_selected_orca_position(reopen=False),
+        )
+        self.orca_close_button.pack(side="left", padx=(0, 6))
+        self.orca_rebalance_selected_button = ctk.CTkButton(
+            manage_controls,
+            text="Close & reopen",
+            width=130,
+            fg_color="#b45309",
+            command=lambda: self._close_selected_orca_position(reopen=True),
+        )
+        self.orca_rebalance_selected_button.pack(side="left")
+        ctk.CTkLabel(
+            manage,
+            text=(
+                "Out-of-bounds bands are listed first. Close withdraws liquidity; "
+                "Close & reopen closes then opens a new band on your configured SOL/USDC pool."
+            ),
+            text_color=MUTED,
+            justify="left",
+            anchor="w",
+            wraplength=900,
+        ).pack(fill="x", padx=10, pady=(0, 8))
+
         costs = ctk.CTkFrame(self.orca_tab, fg_color=CARD_BG)
         costs.pack(fill="x", padx=8, pady=(0, 8))
         cost_head = ctk.CTkFrame(costs, fg_color="transparent")
@@ -762,9 +959,11 @@ class CLMMDashboardApp(ctk.CTk):
         self.orca_detail.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         self.orca_detail.insert(
             "1.0",
-            "1) Generate or import a hot wallet, unlock with password, fund it with ~$500 SOL.\n"
-            "2) Enable auto-rebalance and leave this app open.\n"
-            "3) Refresh Orca Data uses the hot wallet. Create Orca Band uses local signing when unlocked.\n",
+            "1) Generate or import a hot wallet, unlock with password.\n"
+            "2) Connect your main wallet in the header, then use Fund from wallet to test a small transfer.\n"
+            "3) Use Withdraw to wallet to confirm you can get funds back before depositing the full band.\n"
+            "4) Enable auto-rebalance and leave this app open.\n"
+            "5) Refresh Orca Data uses the hot wallet. Create Orca Band uses local signing when unlocked.\n",
         )
         self.orca_detail.configure(state="disabled")
         self._sync_hot_wallet_ui()
@@ -1093,6 +1292,11 @@ class CLMMDashboardApp(ctk.CTk):
                 "orca_sol_deposit",
                 "orca_auto_rebalance_seconds",
                 "orca_auto_min_hours_between",
+                "orca_auto_bypass_cooldown",
+                "orca_tight_bands",
+                "orca_tight_edge_pct",
+                "orca_auto_rebalance_oob_only",
+                "orca_monitor_all_pools",
                 "orca_auto_live",
                 "max_auto_trade_usd",
                 "broadcast_skip_preflight",
@@ -1138,6 +1342,7 @@ class CLMMDashboardApp(ctk.CTk):
         self.wallet_service.refresh_settings(updated)
         self.orca_service.refresh_settings(updated)
         self.orca_opener.refresh_settings(updated)
+        self.wallet_transfer.refresh_settings(updated)
         self.orca_auto.refresh_settings(updated)
         ctk.set_appearance_mode(updated.get("theme", "dark"))
         self._schedule_auto_refresh()
@@ -1159,7 +1364,11 @@ class CLMMDashboardApp(ctk.CTk):
 
         def worker() -> None:
             try:
-                summary = self.portfolio_service.fetch_portfolio(wallet)
+                hot_wallet = self.hot_wallet.get_pubkey().strip()
+                summary = self.portfolio_service.fetch_overview(
+                    wallet,
+                    hot_wallet=hot_wallet,
+                )
                 self.after(0, lambda: self._on_refresh_complete(summary, None))
             except Exception as exc:
                 logger.exception("Refresh failed")
@@ -1181,9 +1390,10 @@ class CLMMDashboardApp(ctk.CTk):
         assert summary is not None
         self.portfolio = summary
         self._update_overview(summary)
-        self._update_positions_table(summary.positions)
+        self._update_positions_table(summary)
         self._update_metrics_tab(summary)
-        status = f"Updated {summary.fetched_at} — {len(summary.positions)} position(s)"
+        orca_count = len(summary.orca_positions)
+        status = f"Updated {summary.fetched_at} — {orca_count} Orca band(s)"
         if summary.errors:
             status += f" — {len(summary.errors)} warning(s)"
         self.status_label.configure(text=status, text_color=SUCCESS)
@@ -1191,14 +1401,11 @@ class CLMMDashboardApp(ctk.CTk):
     def _update_overview(self, summary: PortfolioSummary) -> None:
         self.card_labels["total_value"].configure(text=f"${summary.total_value_usd:,.2f}")
         self.card_labels["total_fees"].configure(text=f"${summary.total_fees_usd:,.2f}")
+        self.card_labels["avg_apr_24h"].configure(text=f"{summary.average_apr_24h:.2f}%")
         self.card_labels["avg_apr"].configure(text=f"{summary.average_apr:.2f}%")
         self.card_labels["in_range"].configure(text=f"{summary.in_range_pct:.1f}%")
-        pnl_color = SUCCESS if summary.total_pnl_usd >= 0 else DANGER
-        self.card_labels["total_pnl"].configure(
-            text=f"${summary.total_pnl_usd:,.2f}",
-            text_color=pnl_color,
-        )
-        self.card_labels["positions_count"].configure(text=str(len(summary.positions)))
+        position_count = len(summary.positions) + len(summary.orca_positions)
+        self.card_labels["positions_count"].configure(text=str(position_count))
 
         self.overview_errors.configure(state="normal")
         self.overview_errors.delete("1.0", "end")
@@ -1209,52 +1416,58 @@ class CLMMDashboardApp(ctk.CTk):
         for child in self.overview_positions_frame.winfo_children():
             child.destroy()
 
-        if not summary.positions:
+        if not summary.orca_positions:
             ctk.CTkLabel(
                 self.overview_positions_frame,
-                text="No Kamino positions detected.",
+                text=(
+                    "No Orca SOL/USDC band on the hot wallet yet. "
+                    "Use the Orca tab to fund, create a band, then Refresh."
+                ),
                 text_color=MUTED,
+                wraplength=900,
+                justify="left",
             ).pack(anchor="w", padx=8, pady=8)
             return
 
-        for position in summary.positions[:6]:
-            status = "IN" if position.in_range else "OUT"
-            color = SUCCESS if position.in_range else DANGER
-            text = (
-                f"{position.pair}  |  ${position.current_value_usd:,.2f}  |  "
-                f"Fees ${position.fees_harvested_usd:,.2f}  |  "
-                f"Range {position.lower_price:.4f}–{position.upper_price:.4f}  |  "
-                f"{status}"
-            )
-            ctk.CTkLabel(
-                self.overview_positions_frame,
-                text=text,
-                text_color=color if not position.in_range else "white",
-                anchor="w",
-            ).pack(fill="x", padx=8, pady=4)
+        for row in summary.orca_positions[:6]:
+                status = "IN" if row.get("in_range") else "OUT"
+                color = SUCCESS if row.get("in_range") else DANGER
+                text = (
+                    f"Orca {row.get('pair', 'SOL/USDC')}  |  ${float(row.get('value_usd', 0)):,.2f}  |  "
+                    f"Pool APR 24h {float(row.get('apr_24h', 0)):.2f}%  |  "
+                    f"7d avg {float(row.get('apr_7d', 0)):.2f}%  |  "
+                    f"Fees ${float(row.get('fees_usd', 0)):,.2f}  |  "
+                    f"Range {float(row.get('lower_price', 0)):.2f}–{float(row.get('upper_price', 0)):.2f}  |  "
+                    f"{status}"
+                )
+                ctk.CTkLabel(
+                    self.overview_positions_frame,
+                    text=text,
+                    text_color=color if not row.get("in_range") else "white",
+                    anchor="w",
+                ).pack(fill="x", padx=8, pady=4)
 
-    def _update_positions_table(self, positions: list[Position]) -> None:
+    def _update_positions_table(self, summary: PortfolioSummary) -> None:
         for item in self.positions_tree.get_children():
             self.positions_tree.delete(item)
 
-        for position in positions:
-            in_range = f"Yes ({position.in_range_pct:.0f}%)" if position.in_range else "No"
+        for row in summary.orca_positions:
+            address = str(row.get("address", "")).strip() or f"band-{len(self.positions_tree.get_children())}"
+            in_range = "Yes" if row.get("in_range") else "No"
             self.positions_tree.insert(
                 "",
                 "end",
-                iid=position.strategy_address,
+                iid=address,
                 values=(
-                    position.pair,
-                    position.dex,
-                    f"{position.lower_price:.4f}",
-                    f"{position.upper_price:.4f}",
-                    f"{position.current_price:.4f}",
+                    row.get("pair", "SOL/USDC"),
+                    f"{float(row.get('lower_price', 0)):.2f}",
+                    f"{float(row.get('upper_price', 0)):.2f}",
                     in_range,
-                    f"${position.current_value_usd:,.2f}",
-                    f"${position.deposited_usd:,.2f}",
-                    f"${position.fees_harvested_usd:,.2f}",
-                    f"${position.pnl_usd:,.2f}",
-                    f"${position.il_estimate_usd:,.2f}",
+                    f"{float(row.get('edge_pct', 0)):.1f}",
+                    f"${float(row.get('value_usd', 0)):,.2f}",
+                    f"${float(row.get('fees_usd', 0)):,.2f}",
+                    f"{float(row.get('apr_24h', 0)):.2f}%",
+                    f"{float(row.get('apr_7d', 0)):.2f}%",
                 ),
             )
 
@@ -1263,26 +1476,32 @@ class CLMMDashboardApp(ctk.CTk):
         if not selected or not self.portfolio:
             return
         address = selected[0]
-        position = next(
-            (p for p in self.portfolio.positions if p.strategy_address == address),
+        row = next(
+            (p for p in self.portfolio.orca_positions if str(p.get("address", "")) == address),
             None,
         )
-        if not position:
+        if not row:
             return
-        edge_pct = self.settings.get("rebalance_edge_pct", 5.0)
-        lower_edge = abs(position.current_price - position.lower_price) / position.current_price * 100
-        upper_edge = abs(position.upper_price - position.current_price) / position.current_price * 100
-        nearest_edge = min(lower_edge, upper_edge)
+        edge_pct = float(self.settings.get("rebalance_edge_pct", 5.0))
+        nearest_edge = float(row.get("edge_pct", 0) or 0)
         rebalance_hint = (
             "Consider rebalance soon."
             if nearest_edge <= edge_pct
             else "Range looks comfortable."
         )
+        pool_addr = str(row.get("pool_address", "") or "").strip()
+        pool_line = f"Pool: {row.get('pair', 'SOL/USDC')}"
+        if pool_addr:
+            pool_line += f" ({pool_addr[:8]}…)"
         detail = (
-            f"{position.pair} ({position.strategy_type}) — {position.dex}\n"
-            f"Strategy: {position.strategy_address}\n"
-            f"Shares: {position.shares:.6f} @ ${position.share_price:.4f}\n"
-            f"APR 7d: {position.apr_7d:.2f}%  |  7d in-range estimate: {position.in_range_pct:.1f}%\n"
+            f"{pool_line}\n"
+            f"Position: {row.get('address', '—')}\n"
+            f"In range: {'Yes' if row.get('in_range') else 'No (out of bounds)'}\n"
+            f"Value ${float(row.get('value_usd', 0)):,.2f}  |  "
+            f"Unclaimed fees ${float(row.get('fees_usd', 0)):,.2f}\n"
+            f"Pool APR 24h: {float(row.get('apr_24h', 0)):.2f}%  |  "
+            f"7d avg: {float(row.get('apr_7d', 0)):.2f}%\n"
+            f"Range {float(row.get('lower_price', 0)):.2f}–{float(row.get('upper_price', 0)):.2f}  |  "
             f"Nearest edge: {nearest_edge:.2f}%  |  {rebalance_hint}"
         )
         self.position_detail_label.configure(text=detail)
@@ -1291,7 +1510,8 @@ class CLMMDashboardApp(ctk.CTk):
         total_fees = summary.total_fees_usd + summary.total_rewards_usd
         rebalance_cost = self.settings.get("estimate_rebalance_cost_usd", 0.15)
         swap_cost = self.settings.get("estimate_swap_cost_usd", 0.05)
-        estimated_costs = rebalance_cost * max(len(summary.positions), 1) + swap_cost
+        band_count = max(len(summary.orca_positions), 1)
+        estimated_costs = rebalance_cost * band_count + swap_cost
         net = total_fees - estimated_costs
         net_color = SUCCESS if net >= 0 else DANGER
         self.fees_summary_label.configure(
@@ -1303,58 +1523,57 @@ class CLMMDashboardApp(ctk.CTk):
             text_color=net_color,
         )
 
-        pairs = [f"{p.pair} ({p.strategy_address[:6]}...)" for p in summary.positions]
+        pairs = [
+            f"{row.get('pair', 'SOL/USDC')} ({str(row.get('address', ''))[:6]}...)"
+            for row in summary.orca_positions
+        ]
         if pairs:
             self.metrics_position_menu.configure(values=pairs)
             self.metrics_position_menu.set(pairs[0])
             self._update_metrics_chart(pairs[0])
         else:
-            self.metrics_position_menu.configure(values=["No positions"])
-            self.metrics_position_menu.set("No positions")
+            self.metrics_position_menu.configure(values=["No bands"])
+            self.metrics_position_menu.set("No bands")
             self._clear_chart("No chart data")
 
     def _update_metrics_chart(self, selection: str) -> None:
-        if not self.portfolio or not self.portfolio.positions:
-            self._clear_chart("No positions to chart")
+        if not self.portfolio or not self.portfolio.orca_positions:
+            self._clear_chart("No Orca bands to chart")
             return
 
-        position = self.portfolio.positions[0]
-        for item in self.portfolio.positions:
-            label = f"{item.pair} ({item.strategy_address[:6]}...)"
+        row = self.portfolio.orca_positions[0]
+        for item in self.portfolio.orca_positions:
+            label = f"{item.get('pair', 'SOL/USDC')} ({str(item.get('address', ''))[:6]}...)"
             if label == selection:
-                position = item
+                row = item
                 break
 
-        try:
-            history = self.portfolio_service.kamino.range_history(
-                position.strategy_address, period="7d"
-            )
-        except Exception as exc:
-            self._clear_chart(f"Failed to load range history: {exc}")
+        prices = list(self.portfolio.orca_pool_price_history_7d or [])
+        if not prices:
+            self._clear_chart("No Orca pool price history")
             return
 
-        if not history:
-            self._clear_chart("No range history returned")
-            return
-
-        dates = [point.get("date", "") for point in history]
-        prices = [float(point.get("poolPrice") or point.get("oraclePrice") or 0) for point in history]
-        lowers = [float(point.get("priceLower") or position.lower_price) for point in history]
-        uppers = [float(point.get("priceUpper") or position.upper_price) for point in history]
+        lower = float(row.get("lower_price", 0) or 0)
+        upper = float(row.get("upper_price", 0) or 0)
+        lowers = [lower] * len(prices)
+        uppers = [upper] * len(prices)
 
         self.ax.clear()
         self._style_chart_axes()
-        x = list(range(len(dates)))
+        x = list(range(len(prices)))
         self.ax.plot(x, prices, color=ACCENT, linewidth=2, label="Pool Price")
-        self.ax.fill_between(x, lowers, uppers, color=SUCCESS, alpha=0.18, label="Range")
+        self.ax.fill_between(x, lowers, uppers, color=SUCCESS, alpha=0.18, label="Your Band")
         self.ax.plot(x, lowers, color=SUCCESS, linestyle="--", linewidth=1)
         self.ax.plot(x, uppers, color=SUCCESS, linestyle="--", linewidth=1)
-        tick_step = max(1, len(dates) // 6)
-        tick_labels = [dates[i][5:10] if dates[i] else "" for i in range(0, len(dates), tick_step)]
-        tick_positions = list(range(0, len(dates), tick_step))
+        tick_step = max(1, len(prices) // 6)
+        tick_labels = [f"D-{len(prices) - i}" for i in range(0, len(prices), tick_step)]
+        tick_positions = list(range(0, len(prices), tick_step))
         self.ax.set_xticks(tick_positions)
         self.ax.set_xticklabels(tick_labels)
-        self.ax.set_title(f"{position.pair} — 7d Price vs Range", color="white")
+        self.ax.set_title(
+            f"{row.get('pair', 'SOL/USDC')} — 7d Pool Price vs Your Band",
+            color="white",
+        )
         self.ax.set_ylabel("Price", color=MUTED)
         self.ax.legend(loc="upper left", facecolor=CARD_BG, edgecolor=CARD_BG, labelcolor="white")
         self.figure.tight_layout()
@@ -2055,11 +2274,23 @@ class CLMMDashboardApp(ctk.CTk):
         last_action = str(state.get("last_action", "")).strip() or "—"
         live_mode = "LIVE" if int(self.settings.get("orca_auto_live", 0)) else "dry-run"
         cap = float(self.settings.get("max_auto_trade_usd", 500) or 0)
+        interval = int(self.settings.get("orca_auto_rebalance_seconds", 300) or 300)
+        cooldown_h = float(self.settings.get("orca_auto_min_hours_between", 1) or 0)
+        bypass = "ON" if int(self.settings.get("orca_auto_bypass_cooldown", 0)) else "off"
+        tight = "ON" if int(self.settings.get("orca_tight_bands", 0)) else "off"
+        edge = (
+            float(self.settings.get("orca_tight_edge_pct", 2.0) or 2.0)
+            if int(self.settings.get("orca_tight_bands", 0))
+            else float(self.settings.get("rebalance_edge_pct", 5.0) or 5.0)
+        )
+        oob_only = "ON" if int(self.settings.get("orca_auto_rebalance_oob_only", 1)) else "off"
         costs = rebalance_cost_summary()
         self.orca_hot_wallet_label.configure(
             text=(
                 f"Hot wallet: {pubkey}\n"
                 f"Status: {lock_state}  |  Auto-rebalance: {'ON' if auto_on else 'off'} ({live_mode}, cap ${cap:,.0f})\n"
+                f"Timing: every {interval}s  |  cooldown {cooldown_h:g}h (override {bypass})  |  "
+                f"tight bands {tight}  |  edge trigger {edge:g}%  |  OOB-only {oob_only}\n"
                 f"Last auto action: {last_action} at {last}\n"
                 f"Rebalances: {costs['count']}  |  Cost to rebalance: ${costs['total_cost_usd']:,.2f}  |  "
                 f"Fees harvested: ${costs['total_fees_usd']:,.2f}  |  Net: ${costs['net_usd']:,.2f}"
@@ -2158,11 +2389,13 @@ class CLMMDashboardApp(ctk.CTk):
             return
         self._sync_hot_wallet_ui()
         self._schedule_orca_auto_rebalance()
+        self._update_orca_position_menu(self._orca_snapshot)
         self.orca_status_label.configure(text="Hot wallet unlocked — auto-rebalance ready.", text_color=SUCCESS)
 
     def _hot_wallet_lock(self) -> None:
         self.hot_wallet.lock()
         self._sync_hot_wallet_ui()
+        self._update_orca_position_menu(self._orca_snapshot)
         self.orca_status_label.configure(text="Hot wallet locked.", text_color=MUTED)
 
     def _hot_wallet_remove(self) -> None:
@@ -2177,6 +2410,123 @@ class CLMMDashboardApp(ctk.CTk):
         self.settings["orca_hot_wallet_pubkey"] = ""
         save_settings(self.settings)
         self._sync_hot_wallet_ui()
+
+    def _orca_runtime_settings(self) -> dict[str, Any]:
+        draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings.copy()
+        if hasattr(self, "orca_auto_interval_entry"):
+            raw = self.orca_auto_interval_entry.get().strip()
+            try:
+                draft["orca_auto_rebalance_seconds"] = max(30, int(float(raw)))
+            except ValueError:
+                pass
+        if hasattr(self, "orca_auto_cooldown_entry"):
+            raw = self.orca_auto_cooldown_entry.get().strip()
+            try:
+                draft["orca_auto_min_hours_between"] = max(0.0, float(raw))
+            except ValueError:
+                pass
+        if hasattr(self, "orca_bypass_cooldown_switch"):
+            draft["orca_auto_bypass_cooldown"] = 1 if self.orca_bypass_cooldown_switch.get() else 0
+        if hasattr(self, "orca_tight_bands_switch"):
+            draft["orca_tight_bands"] = 1 if self.orca_tight_bands_switch.get() else 0
+        if hasattr(self, "orca_edge_entry"):
+            raw = self.orca_edge_entry.get().strip()
+            try:
+                edge = max(0.1, float(raw))
+                if int(draft.get("orca_tight_bands", 0)):
+                    draft["orca_tight_edge_pct"] = edge
+                else:
+                    draft["rebalance_edge_pct"] = edge
+            except ValueError:
+                pass
+        if hasattr(self, "orca_sol_deposit_entry"):
+            raw = self.orca_sol_deposit_entry.get().strip()
+            try:
+                draft["orca_sol_deposit"] = float(raw or 0)
+            except ValueError:
+                pass
+        if hasattr(self, "orca_oob_only_switch"):
+            draft["orca_auto_rebalance_oob_only"] = 1 if self.orca_oob_only_switch.get() else 0
+        return draft
+
+    def _save_orca_rebalance_timing(self) -> None:
+        draft = self._orca_runtime_settings()
+        self.settings.update(
+            {
+                "orca_auto_rebalance_seconds": int(draft.get("orca_auto_rebalance_seconds", 300)),
+                "orca_auto_min_hours_between": float(draft.get("orca_auto_min_hours_between", 1)),
+                "orca_auto_bypass_cooldown": int(draft.get("orca_auto_bypass_cooldown", 0)),
+            }
+        )
+        save_settings(self.settings)
+        self.orca_auto.refresh_settings(self.settings)
+        self._schedule_orca_auto_rebalance()
+        self._sync_hot_wallet_ui()
+        bypass = bool(self.settings.get("orca_auto_bypass_cooldown"))
+        self.orca_status_label.configure(
+            text=(
+                f"Timing saved — check every {self.settings['orca_auto_rebalance_seconds']}s, "
+                f"cooldown {self.settings['orca_auto_min_hours_between']:g}h"
+                + (" (override ON)" if bypass else "")
+            ),
+            text_color=SUCCESS,
+        )
+
+    def _toggle_orca_bypass_cooldown(self) -> None:
+        self.settings["orca_auto_bypass_cooldown"] = (
+            1 if self.orca_bypass_cooldown_switch.get() else 0
+        )
+        save_settings(self.settings)
+        self.orca_auto.refresh_settings(self.settings)
+        self._sync_hot_wallet_ui()
+
+    def _toggle_orca_oob_only(self) -> None:
+        self.settings["orca_auto_rebalance_oob_only"] = (
+            1 if self.orca_oob_only_switch.get() else 0
+        )
+        save_settings(self.settings)
+        self.orca_auto.refresh_settings(self.settings)
+        self._sync_hot_wallet_ui()
+
+    def _toggle_orca_tight_bands(self) -> None:
+        enabled = bool(self.orca_tight_bands_switch.get())
+        self.settings["orca_tight_bands"] = 1 if enabled else 0
+        save_settings(self.settings)
+        if hasattr(self, "orca_edge_entry"):
+            self.orca_edge_entry.delete(0, "end")
+            if enabled:
+                self.orca_edge_entry.insert(
+                    0, str(float(self.settings.get("orca_tight_edge_pct", 2.0) or 2.0))
+                )
+            else:
+                self.orca_edge_entry.insert(
+                    0, str(float(self.settings.get("rebalance_edge_pct", 5.0) or 5.0))
+                )
+        self.orca_service.refresh_settings(self.settings)
+        self.orca_auto.refresh_settings(self.settings)
+        self._sync_hot_wallet_ui()
+        self.orca_status_label.configure(
+            text="Tight bands ON — refresh Orca data to recompute range."
+            if enabled
+            else "Tight bands OFF — refresh Orca data to recompute range.",
+            text_color=WARNING,
+        )
+
+    def _save_orca_band_trigger(self) -> None:
+        draft = self._orca_runtime_settings()
+        if int(draft.get("orca_tight_bands", 0)):
+            self.settings["orca_tight_edge_pct"] = float(draft.get("orca_tight_edge_pct", 2.0))
+        else:
+            self.settings["rebalance_edge_pct"] = float(draft.get("rebalance_edge_pct", 5.0))
+        self.settings["orca_tight_bands"] = int(draft.get("orca_tight_bands", 0))
+        save_settings(self.settings)
+        self.orca_service.refresh_settings(self.settings)
+        self.orca_auto.refresh_settings(self.settings)
+        self._sync_hot_wallet_ui()
+        self.orca_status_label.configure(
+            text="Band trigger saved — click Refresh Orca Data.",
+            text_color=SUCCESS,
+        )
 
     def _toggle_orca_auto_rebalance(self) -> None:
         enabled = bool(self.orca_auto_switch.get())
@@ -2209,7 +2559,7 @@ class CLMMDashboardApp(ctk.CTk):
         if not int(self.settings.get("orca_auto_rebalance_enabled", 0)):
             return
 
-        draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings
+        draft = self._orca_runtime_settings()
         self.orca_auto.refresh_settings(draft)
         self._orca_auto_running = True
         self.orca_status_label.configure(text="Auto-rebalance check running...", text_color=WARNING)
@@ -2243,7 +2593,7 @@ class CLMMDashboardApp(ctk.CTk):
             text=result.message.split("\n")[0][:120],
             text_color=color,
         )
-        if result.ok and result.action in {"create_band", "rebalance"}:
+        if result.ok and result.action in {"create_band", "rebalance", "close"}:
             self._refresh_orca_band()
 
     def _resolve_orca_wallet(self) -> str:
@@ -2265,6 +2615,209 @@ class CLMMDashboardApp(ctk.CTk):
         if not wallet:
             wallet = str(self.settings.get("wallet", "")).strip()
         return wallet
+
+    def _resolve_main_wallet(self) -> str:
+        connected = self.wallet_service.get_pubkey().strip()
+        if connected:
+            return connected
+        return self._resolve_wallet_address()
+
+    def _hot_transfer_asset_name(self) -> str:
+        return str(self.hot_transfer_asset.get()).strip().upper() if hasattr(self, "hot_transfer_asset") else "SOL"
+
+    def _hot_transfer_amount_raw(self) -> str:
+        return self.hot_transfer_amount_entry.get().strip() if hasattr(self, "hot_transfer_amount_entry") else ""
+
+    def _fill_hot_transfer_max(self, *, direction: str = "withdraw") -> None:
+        asset = self._hot_transfer_asset_name()
+        draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings
+        self.wallet_transfer.refresh_settings(draft)
+        try:
+            if direction == "fund":
+                main = self._resolve_main_wallet()
+                if not main:
+                    raise ValueError("Connect or paste your main wallet address first.")
+                balances = self.wallet_transfer.fetch_balances(main)
+                amount = resolve_transfer_amount(
+                    "max",
+                    asset=asset,
+                    balance_lamports=balances.sol_lamports,
+                    balance_usdc_micro=balances.usdc_micro,
+                    direction="fund",
+                )
+            else:
+                hot = self.hot_wallet.get_pubkey().strip()
+                if not hot:
+                    raise ValueError("Set up a hot wallet first.")
+                balances = self.wallet_transfer.fetch_balances(hot)
+                amount = resolve_transfer_amount(
+                    "max",
+                    asset=asset,
+                    balance_lamports=balances.sol_lamports,
+                    balance_usdc_micro=balances.usdc_micro,
+                    direction="withdraw",
+                )
+        except ValueError as exc:
+            messagebox.showerror("Transfer Amount", str(exc))
+            return
+
+        self.hot_transfer_amount_entry.delete(0, "end")
+        self.hot_transfer_amount_entry.insert(0, format_token_amount(asset, amount))
+
+    def _withdraw_hot_wallet_max(self) -> None:
+        self._fill_hot_transfer_max(direction="withdraw")
+        self._withdraw_hot_wallet()
+
+    def _resolve_hot_transfer_amount(self, *, direction: str, wallet: str) -> tuple[str, int]:
+        asset = self._hot_transfer_asset_name()
+        raw = self._hot_transfer_amount_raw()
+        balances = self.wallet_transfer.fetch_balances(wallet)
+        amount = resolve_transfer_amount(
+            raw,
+            asset=asset,
+            balance_lamports=balances.sol_lamports,
+            balance_usdc_micro=balances.usdc_micro,
+            direction=direction,
+        )
+        return asset, amount
+
+    def _fund_hot_wallet(self) -> None:
+        hot = self.hot_wallet.get_pubkey().strip()
+        if not hot:
+            messagebox.showwarning("Fund Hot Wallet", "Generate or import a hot wallet first.")
+            return
+
+        main = self._resolve_main_wallet()
+        if not main:
+            messagebox.showwarning(
+                "Fund Hot Wallet",
+                "Connect your main wallet in the header (or paste its address), then try again.",
+            )
+            return
+        if main == hot:
+            messagebox.showwarning(
+                "Fund Hot Wallet",
+                "Main wallet and hot wallet are the same address. Use a different main wallet in the header.",
+            )
+            return
+        if not self.wallet_service.is_connected():
+            messagebox.showwarning(
+                "Fund Hot Wallet",
+                "Click Connect in the header so the browser wallet can approve the transfer.",
+            )
+            return
+
+        draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings
+        self.wallet_transfer.refresh_settings(draft)
+        try:
+            asset, amount = self._resolve_hot_transfer_amount(direction="fund", wallet=main)
+        except ValueError as exc:
+            messagebox.showerror("Fund Hot Wallet", str(exc))
+            return
+
+        self.orca_status_label.configure(text="Building fund transfer...", text_color=WARNING)
+
+        def worker() -> None:
+            try:
+                if asset == "SOL":
+                    built = self.wallet_transfer.build_sol_transfer(
+                        from_wallet=main,
+                        to_wallet=hot,
+                        lamports=amount,
+                    )
+                else:
+                    built = self.wallet_transfer.build_usdc_transfer(
+                        from_wallet=main,
+                        to_wallet=hot,
+                        amount_micro=amount,
+                    )
+                self.after(
+                    0,
+                    lambda b=built: self._start_sign_request(
+                        b,
+                        after_swap=False,
+                        expected_wallet=main,
+                        sign_action="transfer",
+                    ),
+                )
+            except Exception as exc:
+                logger.exception("Fund hot wallet failed")
+                self.after(0, lambda e=exc: self._on_transfer_flow_error(e, "Fund Hot Wallet"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _withdraw_hot_wallet(self) -> None:
+        hot = self.hot_wallet.get_pubkey().strip()
+        if not hot:
+            messagebox.showwarning("Withdraw", "Generate or import a hot wallet first.")
+            return
+        if not self.hot_wallet.is_unlocked():
+            messagebox.showwarning("Withdraw", "Unlock the hot wallet first.")
+            return
+
+        main = self._resolve_main_wallet()
+        if not main:
+            messagebox.showwarning(
+                "Withdraw",
+                "Set your main wallet in the header (Connect or paste address) as the withdrawal destination.",
+            )
+            return
+        if main == hot:
+            messagebox.showwarning(
+                "Withdraw",
+                "Main wallet and hot wallet are the same address. Use a different destination in the header.",
+            )
+            return
+
+        draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings
+        self.wallet_transfer.refresh_settings(draft)
+        try:
+            asset, amount = self._resolve_hot_transfer_amount(direction="withdraw", wallet=hot)
+        except ValueError as exc:
+            messagebox.showerror("Withdraw", str(exc))
+            return
+
+        self.orca_status_label.configure(text="Preparing withdrawal...", text_color=WARNING)
+
+        def worker() -> None:
+            try:
+                if asset == "SOL":
+                    built = self.wallet_transfer.build_sol_transfer(
+                        from_wallet=hot,
+                        to_wallet=main,
+                        lamports=amount,
+                    )
+                else:
+                    built = self.wallet_transfer.build_usdc_transfer(
+                        from_wallet=hot,
+                        to_wallet=main,
+                        amount_micro=amount,
+                    )
+                keypair = self.hot_wallet.keypair()
+                result = self.wallet_transfer.execute_transfer(keypair=keypair, built=built)
+                self.after(0, lambda r=result: self._on_withdraw_complete(r, None))
+            except Exception as exc:
+                logger.exception("Withdraw hot wallet failed")
+                self.after(0, lambda e=exc: self._on_withdraw_complete(None, e))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_transfer_flow_error(self, exc: Exception, title: str) -> None:
+        self.orca_status_label.configure(text=f"Failed: {exc}", text_color=DANGER)
+        messagebox.showerror(title, str(exc))
+
+    def _on_withdraw_complete(self, result: Any, error: Exception | None) -> None:
+        if error:
+            self._on_transfer_flow_error(error, "Withdraw")
+            return
+        if result is None or not result.ok:
+            msg = result.message if result else "Unknown error"
+            self.orca_status_label.configure(text=msg, text_color=DANGER)
+            messagebox.showerror("Withdraw", msg)
+            return
+        self.orca_status_label.configure(text=result.message.split("\n")[0], text_color=SUCCESS)
+        messagebox.showinfo("Withdraw Sent", result.message)
+        self._refresh_orca_band()
 
     def _cancel_orca_refresh_timeout(self) -> None:
         if self._orca_refresh_timeout_job:
@@ -2301,7 +2854,7 @@ class CLMMDashboardApp(ctk.CTk):
         if hasattr(self, "orca_create_button"):
             self.orca_create_button.configure(state="disabled")
         sol_deposit = self._parse_orca_sol_deposit()
-        draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings
+        draft = self._orca_runtime_settings()
         self.orca_service.refresh_settings(draft)
 
         def worker() -> None:
@@ -2378,16 +2931,18 @@ class CLMMDashboardApp(ctk.CTk):
                 ]
             )
         if snapshot.positions:
-            lines.append("── Existing Orca positions ──")
+            lines.append("── Existing Orca positions (all pools) ──")
             for pos in snapshot.positions:
                 status = "IN RANGE" if pos.in_range else "OUT OF RANGE"
+                pool = pos.pool_label or snapshot.pool_label
+                short_addr = f"{pos.address[:8]}…" if pos.address else "—"
                 lines.append(
-                    f"{status}  ${pos.lower_price:.2f}–${pos.upper_price:.2f}  "
-                    f"edge {pos.edge_pct:.1f}%  ~${pos.liquidity_usd:,.2f}"
+                    f"{status}  {pool}  ${pos.lower_price:.2f}–${pos.upper_price:.2f}  "
+                    f"edge {pos.edge_pct:.1f}%  ~${pos.liquidity_usd:,.2f}  ({short_addr})"
                 )
             lines.append("")
         else:
-            lines.append("No Orca SOL/USDC positions yet for this wallet.")
+            lines.append("No Orca CLMM positions yet for this wallet.")
             lines.append("")
 
         if snapshot.errors:
@@ -2398,6 +2953,112 @@ class CLMMDashboardApp(ctk.CTk):
         self.orca_detail.delete("1.0", "end")
         self.orca_detail.insert("1.0", "\n".join(lines))
         self.orca_detail.configure(state="disabled")
+        self._update_orca_position_menu(snapshot)
+
+    @staticmethod
+    def _orca_position_label(pos: OrcaPositionView) -> str:
+        status = "IN" if pos.in_range else "OOB"
+        short_addr = f"{pos.address[:8]}…" if pos.address else "—"
+        pool = pos.pool_label or "band"
+        return (
+            f"[{status}] {pool}  ${pos.lower_price:.0f}–${pos.upper_price:.0f}  "
+            f"${pos.liquidity_usd:,.0f}  ({short_addr})"
+        )
+
+    def _update_orca_position_menu(self, snapshot: OrcaBandSnapshot | None) -> None:
+        if not hasattr(self, "orca_position_menu"):
+            return
+        self._orca_position_lookup = {}
+        if not snapshot or not snapshot.positions:
+            self.orca_position_menu.configure(values=["No positions — refresh Orca data"])
+            self.orca_position_menu.set("No positions — refresh Orca data")
+            self.orca_close_button.configure(state="disabled")
+            self.orca_rebalance_selected_button.configure(state="disabled")
+            return
+
+        labels: list[str] = []
+        default_label = ""
+        for pos in snapshot.positions:
+            label = self._orca_position_label(pos)
+            if pos.address:
+                self._orca_position_lookup[label] = pos
+            labels.append(label)
+            if not default_label and not pos.in_range:
+                default_label = label
+        if not default_label:
+            default_label = labels[0]
+
+        self.orca_position_menu.configure(values=labels)
+        self.orca_position_menu.set(default_label)
+        unlocked = self.hot_wallet.is_unlocked()
+        self.orca_close_button.configure(state="normal" if unlocked else "disabled")
+        self.orca_rebalance_selected_button.configure(state="normal" if unlocked else "disabled")
+
+    def _selected_orca_position(self) -> OrcaPositionView | None:
+        if not hasattr(self, "orca_position_menu"):
+            return None
+        label = self.orca_position_menu.get().strip()
+        return self._orca_position_lookup.get(label)
+
+    def _close_selected_orca_position(self, *, reopen: bool) -> None:
+        if not self.hot_wallet.is_unlocked():
+            messagebox.showwarning(
+                "Unlock Hot Wallet",
+                "Unlock the hot wallet to close or rebalance bands locally.",
+            )
+            return
+        position = self._selected_orca_position()
+        if not position:
+            messagebox.showinfo("Select Position", "Refresh Orca data and pick a band from the dropdown.")
+            return
+
+        pool = position.pool_label or "band"
+        action = "Close & reopen" if reopen else "Close"
+        status = "OUT OF RANGE" if not position.in_range else "in range"
+        if not messagebox.askyesno(
+            action,
+            f"{action} {pool} position?\n\n"
+            f"Status: {status}\n"
+            f"Range: ${position.lower_price:.2f}–${position.upper_price:.2f}\n"
+            f"Value: ~${position.liquidity_usd:,.2f}\n"
+            f"Address: {position.address}",
+        ):
+            return
+
+        draft = self._orca_runtime_settings()
+        self.orca_auto.refresh_settings(draft)
+        self.orca_close_button.configure(state="disabled")
+        self.orca_rebalance_selected_button.configure(state="disabled")
+        self.orca_status_label.configure(
+            text=f"{'Rebalancing' if reopen else 'Closing'} {pool}…",
+            text_color=WARNING,
+        )
+        keypair = self.hot_wallet.keypair()
+
+        def worker() -> None:
+            try:
+                result = self.orca_auto.close_position(keypair, position, reopen=reopen)
+                self.after(0, lambda: self._on_manual_close_complete(result, None))
+            except Exception as exc:
+                logger.exception("Manual Orca close failed")
+                self.after(0, lambda: self._on_manual_close_complete(None, exc))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_manual_close_complete(self, result: AutoRebalanceResult | None, error: Exception | None) -> None:
+        self._update_orca_position_menu(self._orca_snapshot)
+        if error:
+            self.orca_status_label.configure(text=f"Failed: {error}", text_color=DANGER)
+            messagebox.showerror("Orca Band", str(error))
+            return
+        if result is None or not result.ok:
+            msg = result.message if result else "Unknown error"
+            self.orca_status_label.configure(text=msg, text_color=DANGER)
+            messagebox.showerror("Orca Band", msg)
+            return
+        self.orca_status_label.configure(text=result.message.split("\n")[0], text_color=SUCCESS)
+        messagebox.showinfo("Transaction Sent", result.message)
+        self._refresh_orca_band()
 
     def _create_orca_band(self) -> None:
         wallet = self._resolve_orca_wallet()
@@ -2434,7 +3095,7 @@ class CLMMDashboardApp(ctk.CTk):
             ):
                 return
 
-        draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings
+        draft = self._orca_runtime_settings()
         self.orca_opener.refresh_settings(draft)
         self.orca_create_button.configure(state="disabled")
         self.orca_status_label.configure(text="Building transaction...", text_color=WARNING)
@@ -2486,7 +3147,7 @@ class CLMMDashboardApp(ctk.CTk):
             ):
                 return
 
-        draft = self._settings_from_form() if hasattr(self, "setting_entries") else self.settings
+        draft = self._orca_runtime_settings()
         self.orca_opener.refresh_settings(draft)
         self.orca_create_button.configure(state="disabled")
         self.orca_status_label.configure(text="Signing locally with hot wallet...", text_color=WARNING)
@@ -2517,9 +3178,17 @@ class CLMMDashboardApp(ctk.CTk):
         messagebox.showinfo("Transaction Sent", result.message)
         self._refresh_orca_band()
 
-    def _start_sign_request(self, built_tx: Any, *, after_swap: bool) -> None:
+    def _start_sign_request(
+        self,
+        built_tx: Any,
+        *,
+        after_swap: bool = False,
+        expected_wallet: str = "",
+        sign_action: str = "refresh_orca",
+    ) -> None:
         self._after_swap_open = after_swap
-        wallet = self.wallet_entry.get().strip()
+        self._sign_action = sign_action
+        wallet = expected_wallet.strip() or self.wallet_entry.get().strip()
         started, message, request_id = self.wallet_service.start_sign_flow(
             unsigned_tx_base64=built_tx.unsigned_tx_base64,
             summary=built_tx.summary,
@@ -2537,7 +3206,10 @@ class CLMMDashboardApp(ctk.CTk):
         self._sign_poll_deadline = datetime.now(timezone.utc) + timedelta(
             milliseconds=SIGN_TIMEOUT_MS
         )
-        label = "swap" if after_swap else "open band"
+        if sign_action == "transfer":
+            label = "transfer"
+        else:
+            label = "swap" if after_swap else "open band"
         port = self.wallet_service.get_server_port()
         port_hint = f" (port {port})" if port else ""
         self.orca_status_label.configure(
@@ -2653,6 +3325,9 @@ class CLMMDashboardApp(ctk.CTk):
         self.orca_status_label.configure(text=broadcast.message, text_color=SUCCESS)
         messagebox.showinfo("Transaction Sent", broadcast.message)
 
+        sign_action = getattr(self, "_sign_action", "refresh_orca")
+        self._sign_action = "refresh_orca"
+
         if getattr(self, "_after_swap_open", False):
             self._after_swap_open = False
             self.orca_status_label.configure(text="Swap sent — refreshing balances...", text_color=WARNING)
@@ -2668,6 +3343,9 @@ class CLMMDashboardApp(ctk.CTk):
                 self.after(0, self._create_orca_band)
 
             threading.Thread(target=refresh_then_open, daemon=True).start()
+        elif sign_action == "transfer":
+            self.orca_status_label.configure(text="Transfer sent — refreshing hot wallet balance...", text_color=SUCCESS)
+            self._refresh_orca_band()
         else:
             self._refresh_orca_band()
 

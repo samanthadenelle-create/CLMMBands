@@ -31,6 +31,31 @@ POST_CLOSE_WAIT_SEC = 8
 DEFAULT_GAS_USD = 0.02
 
 
+def pick_rebalance_target(
+    positions: list[OrcaPositionView],
+    *,
+    oob_only: bool,
+    edge_threshold: float,
+) -> tuple[OrcaPositionView | None, str]:
+    """Choose which band to rebalance; OOB mode ignores edge threshold."""
+    if not positions:
+        return None, "No positions."
+
+    if oob_only:
+        oob = [pos for pos in positions if not pos.in_range]
+        if not oob:
+            in_range = sum(1 for pos in positions if pos.in_range)
+            return None, f"All {in_range or len(positions)} band(s) in range — nothing to rebalance."
+        return max(oob, key=lambda pos: pos.edge_pct), ""
+
+    target = min(positions, key=lambda pos: pos.edge_pct)
+    if target.edge_pct > edge_threshold:
+        return None, (
+            f"Band OK — nearest edge {target.edge_pct:.1f}% (threshold {edge_threshold:.1f}%)."
+        )
+    return target, ""
+
+
 @dataclass
 class AutoRebalanceResult:
     ok: bool
@@ -114,6 +139,14 @@ class OrcaAutoRebalanceService:
     def _max_trade_usd(self) -> float:
         return float(self.settings.get("max_auto_trade_usd", 500) or 0)
 
+    def _rebalance_edge_threshold(self) -> float:
+        if bool(int(self.settings.get("orca_tight_bands", 0) or 0)):
+            return float(self.settings.get("orca_tight_edge_pct", 2.0) or 2.0)
+        return float(self.settings.get("rebalance_edge_pct", 5.0))
+
+    def _rebalance_oob_only(self) -> bool:
+        return bool(int(self.settings.get("orca_auto_rebalance_oob_only", 1) or 0))
+
     def _within_cap(self, notional_usd: float) -> tuple[bool, str]:
         cap = self._max_trade_usd()
         if cap > 0 and notional_usd > cap:
@@ -158,10 +191,11 @@ class OrcaAutoRebalanceService:
         if not int(self.settings.get("orca_auto_rebalance_enabled", 0)):
             return AutoRebalanceResult(False, "skip", "Auto-rebalance is disabled.")
 
+        bypass_cooldown = bool(int(self.settings.get("orca_auto_bypass_cooldown", 0) or 0))
         min_hours = float(self.settings.get("orca_auto_min_hours_between", 1))
         state = load_orca_auto_state()
         last_at = str(state.get("last_rebalance_at", "")).strip()
-        if last_at and min_hours > 0:
+        if last_at and min_hours > 0 and not bypass_cooldown:
             try:
                 parsed = datetime.strptime(last_at, "%Y-%m-%d %H:%M:%S UTC").replace(tzinfo=timezone.utc)
                 if datetime.now(timezone.utc) < parsed + timedelta(hours=min_hours):
@@ -182,7 +216,7 @@ class OrcaAutoRebalanceService:
         if snapshot.errors and snapshot.current_price <= 0:
             return AutoRebalanceResult(False, "error", "; ".join(snapshot.errors))
 
-        edge_threshold = float(self.settings.get("rebalance_edge_pct", 5.0))
+        edge_threshold = self._rebalance_edge_threshold()
         pool_positions = snapshot.positions
 
         if not pool_positions:
@@ -190,15 +224,97 @@ class OrcaAutoRebalanceService:
                 return AutoRebalanceResult(False, "idle", "Hot wallet has no band and insufficient SOL.")
             return self._create_band(keypair, wallet, snapshot)
 
-        target = min(pool_positions, key=lambda pos: pos.edge_pct)
-        if target.edge_pct > edge_threshold:
-            return AutoRebalanceResult(
-                False,
-                "idle",
-                f"Band OK — nearest edge {target.edge_pct:.1f}% (threshold {edge_threshold:.1f}%).",
-            )
+        target, idle_msg = pick_rebalance_target(
+            pool_positions,
+            oob_only=self._rebalance_oob_only(),
+            edge_threshold=edge_threshold,
+        )
+        if target is None:
+            return AutoRebalanceResult(False, "idle", idle_msg)
 
         return self._rebalance_existing(keypair, wallet, snapshot, target)
+
+    def close_position(
+        self,
+        keypair: Keypair,
+        position: OrcaPositionView,
+        *,
+        reopen: bool = False,
+    ) -> AutoRebalanceResult:
+        """Manually close a selected band; optionally reopen on the configured primary pool."""
+        wallet = str(self.hot_wallet.get_pubkey()).strip()
+        if not wallet:
+            return AutoRebalanceResult(False, "error", "No hot wallet configured.")
+        if not position.address:
+            return AutoRebalanceResult(False, "error", "Position address missing.")
+        if not position.pool_address:
+            return AutoRebalanceResult(False, "error", "Pool address missing for this position.")
+
+        pool_label = position.pool_label or "band"
+        notional_usd = max(position.liquidity_usd, 0.0)
+        ok, cap_msg = self._within_cap(notional_usd)
+        if not ok:
+            return AutoRebalanceResult(False, "skip", cap_msg)
+
+        if not self._is_live():
+            action = "close_reopen_dryrun" if reopen else "close_dryrun"
+            msg = (
+                f"[DRY-RUN] Would close {pool_label} {position.address[:8]}… "
+                f"({'then reopen band' if reopen else 'withdraw only'})."
+            )
+            record_auto_action(action=action, detail=msg)
+            return AutoRebalanceResult(True, "dry_run", msg)
+
+        try:
+            close_result = self.orca_opener.execute_close_position(
+                wallet=wallet,
+                keypair=keypair,
+                pool_address=position.pool_address,
+                position_mint_address=position.address,
+            )
+            record_auto_action(
+                action="manual_close",
+                signature=close_result.signature,
+                detail=close_result.message,
+            )
+            real_gas = self._real_gas_usd([close_result.signature], wallet, position.current_price)
+            record_rebalance_cost(
+                kind="manual_close",
+                gas_usd=real_gas if real_gas > 0 else DEFAULT_GAS_USD,
+                fees_harvested_usd=position.fees_usd,
+                notional_usd=notional_usd,
+                detail=f"Closed {pool_label} {position.address[:8]}…",
+                signature=close_result.signature,
+            )
+            if not reopen:
+                return AutoRebalanceResult(
+                    True,
+                    "close",
+                    f"Closed {pool_label} position (~${notional_usd:,.2f}).\n\n{close_result.message}",
+                    close_result.signature,
+                )
+
+            time.sleep(POST_CLOSE_WAIT_SEC)
+            sol_deposit = float(self.settings.get("orca_sol_deposit", 0) or 0)
+            sol_deposit_arg = sol_deposit if sol_deposit > 0 else None
+            fresh = self.orca_service.fetch_snapshot(wallet, sol_deposit=sol_deposit_arg)
+            created = self._create_band(keypair, wallet, fresh)
+            if created.ok:
+                record_auto_action(
+                    action="manual_reopen",
+                    signature=created.signature,
+                    detail=created.message,
+                )
+            return AutoRebalanceResult(
+                created.ok,
+                "rebalance",
+                f"Closed {pool_label} band.\n\n{created.message}",
+                created.signature or close_result.signature,
+            )
+        except Exception as exc:
+            logger.exception("Manual close failed")
+            record_auto_action(action="manual_close_error", detail=str(exc))
+            return AutoRebalanceResult(False, "error", str(exc))
 
     def _create_band(self, keypair: Keypair, wallet: str, snapshot: OrcaBandSnapshot) -> AutoRebalanceResult:
         plan = snapshot.deposit_plan
@@ -310,7 +426,7 @@ class OrcaAutoRebalanceService:
             close_result = self.orca_opener.execute_close_position(
                 wallet=wallet,
                 keypair=keypair,
-                pool_address=snapshot.pool_address,
+                pool_address=position.pool_address or snapshot.pool_address,
                 position_mint_address=position.address,
             )
             record_auto_action(

@@ -22,6 +22,10 @@ logger = logging.getLogger(__name__)
 ORCA_API_BASE = "https://api.orca.so/v2/solana"
 DEFAULT_SOL_USDC_POOL = "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE"
 SOL_RESERVE_LAMPORTS = 50_000_000  # 0.05 SOL for fees
+ABSOLUTE_MIN_BAND_WIDTH_PCT = 3.0
+TIGHT_BAND_WIDTH_PCT = 4.0
+TIGHT_REBALANCE_EDGE_PCT = 2.0
+MIN_TICK_SPANS = 4
 DEPOSIT_BUFFER_FRACTION = 0.95  # headroom for swap lag, fees, and slippage caps
 RPC_TIMEOUT_SEC = 45
 ASYNC_TASK_TIMEOUT_SEC = 90
@@ -65,6 +69,9 @@ class OrcaPositionView:
     fees_usd: float
     mint_a: str
     mint_b: str
+    pool_label: str = "SOL/USDC"
+    apr_24h: float = 0.0
+    apr_7d: float = 0.0
 
 
 @dataclass
@@ -80,6 +87,9 @@ class OrcaBandSnapshot:
     positions: list[OrcaPositionView] = field(default_factory=list)
     recommended_range: OptimalBandRange | None = None
     deposit_plan: DepositPlan | None = None
+    pool_apr_24h: float = 0.0
+    pool_apr_7d: float = 0.0
+    pool_price_history_7d: list[float] = field(default_factory=list)
     fetched_at: str = ""
     errors: list[str] = field(default_factory=list)
 
@@ -113,6 +123,9 @@ class OrcaBandService:
     def pool_address(self) -> str:
         return str(self.settings.get("orca_sol_usdc_pool", DEFAULT_SOL_USDC_POOL)).strip()
 
+    def monitor_all_pools(self) -> bool:
+        return bool(int(self.settings.get("orca_monitor_all_pools", 1) or 0))
+
     def fetch_snapshot(self, wallet: str, *, sol_deposit: float | None = None) -> OrcaBandSnapshot:
         wallet = wallet.strip()
         snapshot = OrcaBandSnapshot(
@@ -136,6 +149,8 @@ class OrcaBandService:
             snapshot.tick_spacing = int(pool.get("tickSpacing") or 0)
             snapshot.tvl_usd = float(pool.get("tvlUsdc") or 0)
             snapshot.pool_label = self._pool_pair_label(pool)
+            snapshot.pool_apr_24h, snapshot.pool_apr_7d = self._pool_yield_aprs(pool)
+            snapshot.pool_price_history_7d = self._pool_price_history(pool)
         except Exception as exc:
             snapshot.errors.append(format_api_error(exc, service="Orca API"))
             return snapshot
@@ -152,7 +167,12 @@ class OrcaBandService:
             snapshot.errors.append("Solana RPC disabled in Settings — enable to plan deposits.")
 
         try:
-            snapshot.positions = self._fetch_positions(wallet, snapshot.current_price)
+            snapshot.positions = self._fetch_positions(
+                wallet,
+                snapshot.current_price,
+                pool_apr_24h=snapshot.pool_apr_24h,
+                pool_apr_7d=snapshot.pool_apr_7d,
+            )
         except Exception as exc:
             snapshot.errors.append(format_api_error(exc, service="Orca positions"))
 
@@ -200,47 +220,179 @@ class OrcaBandService:
         sym_b = token_b.get("symbol", "B")
         return f"{sym_a}/{sym_b}"
 
-    def _fetch_positions(self, wallet: str, current_price: float) -> list[OrcaPositionView]:
+    @staticmethod
+    def _pool_price_history(pool: dict[str, Any]) -> list[float]:
+        raw = pool.get("priceHistory7d")
+        if not isinstance(raw, list):
+            return []
+        history: list[float] = []
+        for point in raw:
+            try:
+                history.append(float(point))
+            except (TypeError, ValueError):
+                continue
+        return history
+
+    @staticmethod
+    def _pool_yield_aprs(pool: dict[str, Any]) -> tuple[float, float]:
+        """Annualized pool fee APR from Orca stats.yieldOverTvl (period return / TVL)."""
+        stats = pool.get("stats") if isinstance(pool.get("stats"), dict) else {}
+        y24 = float((stats.get("24h") or {}).get("yieldOverTvl") or 0)
+        y7 = float((stats.get("7d") or {}).get("yieldOverTvl") or 0)
+        apr_24h = y24 * 365 * 100
+        apr_7d = (y7 / 7) * 365 * 100 if y7 else 0.0
+        return apr_24h, apr_7d
+
+    @staticmethod
+    def _extract_position_rows(payload: Any) -> list[dict[str, Any]]:
+        if not isinstance(payload, dict):
+            return []
+        data = payload.get("data")
+        if isinstance(data, list):
+            return [row for row in data if isinstance(row, dict)]
+        if isinstance(data, dict):
+            positions = data.get("positions")
+            if isinstance(positions, list):
+                return [row for row in positions if isinstance(row, dict)]
+        return []
+
+    @staticmethod
+    def _position_pool_address(row: dict[str, Any]) -> str:
+        raw = row.get("whirlpoolAddress") or row.get("poolAddress") or ""
+        if not raw:
+            whirlpool_field = row.get("whirlpool")
+            if isinstance(whirlpool_field, str):
+                raw = whirlpool_field
+            elif isinstance(whirlpool_field, dict):
+                raw = (
+                    whirlpool_field.get("address")
+                    or whirlpool_field.get("whirlpoolAddress")
+                    or whirlpool_field.get("poolAddress")
+                    or ""
+                )
+        return str(raw or "").strip()
+
+    @staticmethod
+    def _pool_meta_from_row(row: dict[str, Any]) -> str:
+        whirlpool = row.get("whirlpool") or row.get("pool") or {}
+        if isinstance(whirlpool, dict):
+            token_a = whirlpool.get("tokenA") or {}
+            token_b = whirlpool.get("tokenB") or {}
+            sym_a = token_a.get("symbol") if isinstance(token_a, dict) else None
+            sym_b = token_b.get("symbol") if isinstance(token_b, dict) else None
+            if sym_a and sym_b:
+                return f"{sym_a}/{sym_b}"
+        token_a = row.get("tokenA") or {}
+        token_b = row.get("tokenB") or {}
+        if isinstance(token_a, dict) and isinstance(token_b, dict):
+            sym_a = token_a.get("symbol")
+            sym_b = token_b.get("symbol")
+            if sym_a and sym_b:
+                return f"{sym_a}/{sym_b}"
+        return ""
+
+    def _resolve_pool_meta(
+        self,
+        pool_addr: str,
+        cache: dict[str, tuple[str, float, float]],
+        *,
+        default_apr_24h: float = 0.0,
+        default_apr_7d: float = 0.0,
+    ) -> tuple[str, float, float]:
+        if not pool_addr:
+            return "Unknown", default_apr_24h, default_apr_7d
+        if pool_addr in cache:
+            return cache[pool_addr]
+        label = f"{pool_addr[:8]}…"
+        apr_24h = default_apr_24h
+        apr_7d = default_apr_7d
+        try:
+            pool = self._fetch_pool(pool_addr)
+            label = self._pool_pair_label(pool)
+            apr_24h, apr_7d = self._pool_yield_aprs(pool)
+        except Exception as exc:  # noqa: BLE001 - best-effort label lookup
+            logger.debug("Pool meta lookup failed for %s: %s", pool_addr, exc)
+        cache[pool_addr] = (label, apr_24h, apr_7d)
+        return cache[pool_addr]
+
+    def _fetch_positions(
+        self,
+        wallet: str,
+        current_price: float,
+        *,
+        pool_apr_24h: float = 0.0,
+        pool_apr_7d: float = 0.0,
+    ) -> list[OrcaPositionView]:
         response = self.session.get(
             f"{ORCA_API_BASE}/positions",
             params={"addresses": wallet},
             timeout=30,
         )
         response.raise_for_status()
-        payload = response.json()
-        rows = payload.get("data") if isinstance(payload, dict) else []
-        if not isinstance(rows, list):
-            return []
+        rows = self._extract_position_rows(response.json())
 
-        pool_id = self.pool_address()
+        primary_pool = self.pool_address()
+        monitor_all = self.monitor_all_pools()
+        pool_cache: dict[str, tuple[str, float, float]] = {}
+        if primary_pool:
+            pool_cache[primary_pool] = ("SOL/USDC", pool_apr_24h, pool_apr_7d)
+
         views: list[OrcaPositionView] = []
         for row in rows:
-            if not isinstance(row, dict):
+            whirlpool = self._position_pool_address(row)
+            if not monitor_all and whirlpool and whirlpool != primary_pool:
                 continue
-            if str(row.get("whirlpoolAddress", "")) != pool_id:
-                continue
-            lower = float(row.get("priceLower") or 0)
-            upper = float(row.get("priceUpper") or 0)
+            pool_addr = whirlpool or primary_pool
+            row_label = self._pool_meta_from_row(row)
+            if row_label:
+                pool_label, pos_apr_24h, pos_apr_7d = row_label, pool_apr_24h, pool_apr_7d
+            else:
+                pool_label, pos_apr_24h, pos_apr_7d = self._resolve_pool_meta(
+                    pool_addr,
+                    pool_cache,
+                    default_apr_24h=pool_apr_24h,
+                    default_apr_7d=pool_apr_7d,
+                )
+            lower = float(row.get("priceLower") or row.get("lowerPrice") or 0)
+            upper = float(row.get("priceUpper") or row.get("upperPrice") or 0)
             price = float(row.get("price") or current_price or 0)
             in_range = lower <= price <= upper if lower and upper else False
             lower_edge = abs(price - lower) / price * 100 if price and lower else 0
             upper_edge = abs(upper - price) / price * 100 if price and upper else 0
             edge_pct = min(lower_edge, upper_edge)
+            value_usd = float(
+                row.get("tvlUsdc")
+                or row.get("valueUsdc")
+                or row.get("valueUsd")
+                or row.get("balanceUsd")
+                or 0
+            )
+            fees_usd = float(row.get("feesUsdc") or row.get("feesUsd") or row.get("fees") or 0)
             views.append(
                 OrcaPositionView(
-                    address=str(row.get("address", "")),
-                    pool_address=pool_id,
+                    address=str(row.get("address") or row.get("positionMint") or ""),
+                    pool_address=pool_addr,
+                    pool_label=pool_label,
                     lower_price=lower,
                     upper_price=upper,
                     current_price=price,
                     in_range=in_range,
                     edge_pct=edge_pct,
-                    liquidity_usd=float(row.get("tvlUsdc") or row.get("valueUsdc") or 0),
-                    fees_usd=float(row.get("feesUsdc") or 0),
-                    mint_a=str(row.get("tokenMintA", SOL_MINT)),
-                    mint_b=str(row.get("tokenMintB", USDC_MINT)),
+                    liquidity_usd=value_usd,
+                    fees_usd=fees_usd,
+                    mint_a=str(row.get("tokenMintA") or SOL_MINT),
+                    mint_b=str(row.get("tokenMintB") or USDC_MINT),
+                    apr_24h=pos_apr_24h,
+                    apr_7d=pos_apr_7d,
                 )
             )
+        views.sort(
+            key=lambda pos: (
+                pos.in_range,
+                -pos.edge_pct if not pos.in_range else pos.edge_pct,
+                -pos.liquidity_usd,
+            )
+        )
         return views
 
     def _ta_suggestion(self, price: float):
@@ -265,9 +417,15 @@ class OrcaBandService:
     ) -> OptimalBandRange:
         from orca_whirlpool.utils import PriceMath
 
+        tight = bool(int(self.settings.get("orca_tight_bands", 0) or 0))
         fixed_width = float(self.settings.get("band_width_pct", 10.0))
+        if tight:
+            fixed_width = min(fixed_width, TIGHT_BAND_WIDTH_PCT)
         suggestion = self._ta_suggestion(price)
         band_width_pct = suggestion.band_width_pct if suggestion else fixed_width
+        if tight:
+            band_width_pct = min(band_width_pct, TIGHT_BAND_WIDTH_PCT)
+        band_width_pct = max(band_width_pct, ABSOLUTE_MIN_BAND_WIDTH_PCT)
         half = band_width_pct / 200.0
         lower_price = Decimal(str(price * (1 - half)))
         upper_price = Decimal(str(price * (1 + half)))
@@ -278,8 +436,9 @@ class OrcaBandService:
         tick_upper = PriceMath.price_to_initializable_tick_index(
             upper_price, decimals_a, decimals_b, tick_spacing
         )
-        if tick_lower >= tick_upper:
-            tick_upper = tick_lower + tick_spacing
+        min_span = max(tick_spacing, MIN_TICK_SPANS * tick_spacing)
+        if tick_upper - tick_lower < min_span:
+            tick_upper = tick_lower + min_span
 
         actual_lower = float(
             PriceMath.tick_index_to_price(tick_lower, decimals_a, decimals_b)
@@ -288,7 +447,11 @@ class OrcaBandService:
             PriceMath.tick_index_to_price(tick_upper, decimals_a, decimals_b)
         )
 
-        edge_threshold = float(self.settings.get("rebalance_edge_pct", 5.0))
+        edge_threshold = (
+            TIGHT_REBALANCE_EDGE_PCT
+            if tight
+            else float(self.settings.get("rebalance_edge_pct", 5.0))
+        )
         if suggestion:
             rationale = (
                 f"AI/TA width {band_width_pct:.1f}% (±{band_width_pct / 2:.1f}%) from {suggestion.source}. "
@@ -405,19 +568,27 @@ class OrcaBandService:
         price = max(band_range.current_price, 1.0)
 
         def quote_for(sol_lamports: int):
-            return QuoteBuilder.increase_liquidity_by_input_token(
-                IncreaseLiquidityQuoteParams(
-                    input_token_mint=whirlpool.token_mint_a,
-                    input_token_amount=sol_lamports,
-                    token_mint_a=whirlpool.token_mint_a,
-                    token_mint_b=whirlpool.token_mint_b,
-                    sqrt_price=whirlpool.sqrt_price,
-                    tick_current_index=whirlpool.tick_current_index,
-                    tick_lower_index=band_range.tick_lower,
-                    tick_upper_index=band_range.tick_upper,
-                    slippage_tolerance=slippage,
+            try:
+                return QuoteBuilder.increase_liquidity_by_input_token(
+                    IncreaseLiquidityQuoteParams(
+                        input_token_mint=whirlpool.token_mint_a,
+                        input_token_amount=sol_lamports,
+                        token_mint_a=whirlpool.token_mint_a,
+                        token_mint_b=whirlpool.token_mint_b,
+                        sqrt_price=whirlpool.sqrt_price,
+                        tick_current_index=whirlpool.tick_current_index,
+                        tick_lower_index=band_range.tick_lower,
+                        tick_upper_index=band_range.tick_upper,
+                        slippage_tolerance=slippage,
+                    )
                 )
-            )
+            except Exception as exc:
+                raise ValueError(
+                    f"Band range too narrow or price outside range "
+                    f"(${band_range.lower_price:.2f}–${band_range.upper_price:.2f}, "
+                    f"width {band_range.band_width_pct:.1f}%). "
+                    f"Turn off tight bands or widen band width. ({exc})"
+                ) from exc
 
         def fits_budget(sol_lamports: int) -> bool:
             if sol_lamports <= 0:

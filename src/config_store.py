@@ -50,14 +50,20 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "orca_sol_usdc_pool": "Czfq3xZZDmsdGdUyrNLtRhGc47cXcZtLG4crryfu44zE",
     "orca_sol_deposit": 0,
     "orca_hot_wallet_pubkey": "",
+
     "orca_auto_rebalance_enabled": 0,
     "orca_auto_rebalance_seconds": 300,
     "orca_auto_min_hours_between": 1,
+    "orca_auto_bypass_cooldown": 0,
+    "orca_tight_bands": 0,
+    "orca_tight_edge_pct": 2.0,
     # Fund-safety guardrails for unattended auto-rebalance.
     "orca_auto_live": 0,  # start in dry-run; flip to 1 once you've watched a few nights
     "max_auto_trade_usd": 500.0,  # hard per-action notional cap; over this, skip and log
     "broadcast_skip_preflight": 0,  # keep preflight simulation ON by default
     "orca_auto_route_best_dex": 1,  # compare all DEXs and route swaps via the best quote
+    "orca_monitor_all_pools": 1,  # show/close positions across all Orca pools on hot wallet
+    "orca_auto_rebalance_oob_only": 1,  # auto-rebalance only out-of-range bands (not edge threshold)
     # AI / technical-analysis range sizing.
     "ta_range_enabled": 1,
     "ta_lookback_days": 14,

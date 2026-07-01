@@ -23,6 +23,7 @@ class Position:
     current_price: float
     in_range: bool
     in_range_pct: float
+    apr_24h: float
     apr_7d: float
     token_a: str
     token_b: str
@@ -39,9 +40,14 @@ class PortfolioSummary:
     total_rewards_usd: float = 0.0
     total_deposited_usd: float = 0.0
     total_pnl_usd: float = 0.0
+    kamino_value_usd: float = 0.0
+    orca_value_usd: float = 0.0
+    average_apr_24h: float = 0.0
     average_apr: float = 0.0
     in_range_pct: float = 0.0
     positions: list[Position] = field(default_factory=list)
+    orca_positions: list[dict[str, Any]] = field(default_factory=list)
+    orca_pool_price_history_7d: list[float] = field(default_factory=list)
     fetched_at: str = ""
     errors: list[str] = field(default_factory=list)
 

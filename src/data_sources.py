@@ -6,12 +6,12 @@ DATA_SOURCES: dict[str, dict[str, Any]] = {
     "kamino_api": {
         "label": "Kamino API",
         "vpn_required": True,
-        "description": "CLMM positions, metrics, vault picks",
+        "description": "Optional Kamino pool positions (Overview kamino/both modes)",
     },
     "kamino_kswap": {
         "label": "Kamino KSwap",
         "vpn_required": True,
-        "description": "Swap quotes via Kamino routers",
+        "description": "Swap routing only (not LP pools)",
     },
     "jupiter": {
         "label": "Jupiter",

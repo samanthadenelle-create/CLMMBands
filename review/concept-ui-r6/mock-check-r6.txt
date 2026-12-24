@@ -1,0 +1,37 @@
+PASS: candidate app header + full-width overview texture + perimeter motion; static default, stop, no panel overlap.
+PASS: KPI, 3 bands, capital, ledger, six tabs and all six activity summaries and details.
+Native typography: key numeric label 28 body 17 Tk scaling 1.3335
+PASS: capital composition mirrors denominator; unknown bucket retains reported values; missing value no chart
+PASS: capital weighting from returned Orca rows only, aggregate ignored, conflict unknown, all outside zero; no elapsed claim.
+1220x760; 0 bands; client canvas=1169x639 page=399px; positions end=162px; full page scroll=no
+1220x760; 1 bands; client canvas=1169x639 page=483px; positions end=246px; full page scroll=no
+1220x760; 3 bands; client canvas=1169x639 page=483px; positions end=246px; full page scroll=no
+1220x760; 4 bands; client canvas=1169x639 page=619px; positions end=382px; full page scroll=no
+1220x760: all tabs constructed and selectable
+1024x664; 0 bands; client canvas=973x543 page=399px; positions end=162px; full page scroll=no
+1024x664; 1 bands; client canvas=973x543 page=483px; positions end=246px; full page scroll=no
+1024x664; 3 bands; client canvas=973x543 page=483px; positions end=246px; full page scroll=no
+1024x664; 4 bands; client canvas=973x543 page=619px; positions end=382px; full page scroll=yes
+1024x664: all tabs constructed and selectable
+1024x620; 0 bands; client canvas=973x499 page=399px; positions end=162px; full page scroll=no
+1024x620; 1 bands; client canvas=973x499 page=483px; positions end=246px; full page scroll=no
+1024x620; 3 bands; client canvas=973x499 page=483px; positions end=246px; full page scroll=no
+1024x620; 4 bands; client canvas=973x499 page=619px; positions end=382px; full page scroll=yes
+1024x620: all tabs constructed and selectable
+1024x600; 0 bands; client canvas=973x479 page=399px; positions end=162px; full page scroll=no
+1024x600; 1 bands; client canvas=973x479 page=483px; positions end=246px; full page scroll=yes
+1024x600; 3 bands; client canvas=973x479 page=483px; positions end=246px; full page scroll=yes
+1024x600; 4 bands; client canvas=973x479 page=619px; positions end=382px; full page scroll=yes
+1024x600: all tabs constructed and selectable
+1024x580; 0 bands; client canvas=973x459 page=399px; positions end=162px; full page scroll=no
+1024x580; 1 bands; client canvas=973x459 page=483px; positions end=246px; full page scroll=yes
+1024x580; 3 bands; client canvas=973x459 page=483px; positions end=246px; full page scroll=yes
+1024x580; 4 bands; client canvas=973x459 page=619px; positions end=382px; full page scroll=yes
+1024x580: all tabs constructed and selectable
+PASS: long warning retained in scrollable textbox.
+PASS: synthetic automation ON/OFF visible; original switches retained in Orca LP; duplicate settings visible; legacy balance hidden.
+PASS: long monetary value preserved without horizontal card overflow.
+PASS: fresh/partial model withheld; actual callback 403/timeout/null both report sources mask stale views and preserve lookup.
+PASS: stale tabs mask fee/capital/chart; dropdown edge/conflict/invalid flag unknown.
+PASS: actual service coerces missing fields; zero/default amounts masked, positive APR report remains visible with fallback context; raw invalid flags unknown.
+PASS: regular fallback, missing hot balances, partial capital, empty success, disabled/error and partial bands.

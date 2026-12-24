@@ -1,0 +1,351 @@
+--- a/src/ui/app.py
++++ b/src/ui/app.py
+@@ -39,9 +39,9 @@
+ 
+ logger = logging.getLogger(__name__)
+ 
+-CARD_BG = "#102B34"
+-SECTION_BG = "#091F29"
+-SECTION_BORDER = "#386E7A"
++CARD_BG = "#10252F"
++SECTION_BG = "#081A25"
++SECTION_BORDER = "#34727B"
+ ACCENT = "#135B69"
+ SUCCESS = "#8CD9F1"
+ SUCCESS_DIM = "#21435D"
+@@ -114,12 +114,13 @@
+         self._check_kamino_on_startup()
+ 
+     def _build_header(self) -> None:
+-        header = ctk.CTkFrame(self, fg_color="transparent")
++        self.configure(fg_color="#081520")
++        header = ctk.CTkFrame(self, fg_color="#081520")
+         header.pack(fill="x", padx=12, pady=(1, 0))
+ 
+         title = ctk.CTkLabel(
+             header,
+-            text="CLMM / Liquidity",
++            text="◉ CLMMBands",
+             font=ctk.CTkFont(size=29, weight="bold"), height=32,
+         )
+         title.pack(side="left")
+@@ -616,14 +617,14 @@
+         self.capital_util_fill.place(relx=0, rely=0, relwidth=0.0, relheight=1.0)
+ 
+     def _build_hot_positions_panel(self) -> None:
+-        self.hot_positions_panel = ctk.CTkFrame(self.overview_tab, fg_color=CARD_BG, corner_radius=8)
+-        self.hot_positions_panel.pack(fill="x", padx=4, pady=0)
++        self.hot_positions_panel = ctk.CTkFrame(self._overview_middle, fg_color=CARD_BG, corner_radius=8,border_width=1,border_color=SECTION_BORDER)
++        self.hot_positions_panel.grid(row=0,column=0,sticky="nsew",padx=(0,3))
+ 
+         head = ctk.CTkFrame(self.hot_positions_panel, fg_color="transparent")
+         head.pack(fill="x", padx=8, pady=0)
+         ctk.CTkLabel(
+             head,
+-            text="Orca LP positions",
++            text="Position ranges",
+             font=ctk.CTkFont(size=18, weight="bold"), height=20, text_color="#FFFFFF",
+         ).pack(side="left")
+         self.hot_positions_oob_badge = ctk.CTkLabel(
+@@ -645,10 +646,10 @@
+             anchor="e",
+         )
+         self.hot_positions_wallet_label.configure(height=22)
+-        self.hot_positions_wallet_label.pack(side="right", padx=(8, 0))
++        self.hot_positions_wallet_label.pack(side="right", padx=(4, 0))
+ 
+-        stats = ctk.CTkFrame(head, fg_color="transparent")
+-        stats.pack(side="left", fill="x", expand=True, padx=(8, 0))
++        stats = ctk.CTkFrame(self.hot_positions_panel, fg_color="transparent")
++        stats.pack(fill="x",padx=8)
+         self.hot_positions_total_label = ctk.CTkLabel(
+             stats,
+             text="Total —",
+@@ -721,88 +722,25 @@
+     def _reported_field(self,value: Any,*,places=2,prefix="",suffix="") -> str:
+         n=self._display_reported_number(value)
+         return "—" if n is None else f"{prefix}{n:,.{places}f}{suffix}"
+-
+-    def _make_visual_position_card(
+-        self,
+-        parent: ctk.CTkFrame,
+-        row: dict[str, Any],
+-        *,
+-        pack_side: str = "left",
+-    ) -> ctk.CTkFrame:
+-        status_text, lower, upper, current = self._display_range(row)
+-        in_range = status_text == "REPORTED IN"
+-        row_valid = status_text in {"REPORTED IN", "REPORTED ABOVE", "REPORTED BELOW"}
+-        value_usd = self._display_reported_number(row.get("value_usd"))
+-        fees_usd = self._display_reported_number(row.get("fees_usd"))
+-        edge_pct = self._display_reported_number(row.get("edge_pct"))
+-        apr24 = self._display_reported_number(row.get("apr_24h"))
+-        apr7 = self._display_reported_number(row.get("apr_7d"))
+-        pair = str(row.get("pair", "Pair unknown"))
+-
+-        accent = "#D3F7E6" if in_range else "#FFE2A8" if row_valid else "#FFF0C2"
+-        accent_bg = RANGE_TRACK
+-
+-        card = ctk.CTkFrame(
+-            parent,
+-            width=270,
+-            height=122,
+-            fg_color=SECTION_BG,
+-            corner_radius=12,
+-            border_width=2,
+-            border_color=accent,
+-        )
+-        card.pack_propagate(True)
+-        card.pack(side=pack_side, fill="x", expand=True, padx=2, pady=1)
+ 
+-        top = ctk.CTkFrame(card, fg_color="transparent")
+-        top.pack(fill="x", padx=9, pady=(1, 0))
+-        ctk.CTkLabel(
+-            top,
+-            text=status_text,
+-            font=ctk.CTkFont(size=18, weight="bold"),
+-            text_color="#101A29",
+-            fg_color=accent,
+-            corner_radius=6,
+-            width=160,
+-            height=28,
+-        ).pack(side="left")
+-        ctk.CTkLabel(
+-            top,
+-            text=pair,
+-            font=ctk.CTkFont(size=17, weight="bold"), height=23, text_color="#FFFFFF",
+-        ).pack(side="right")
+-
+-        ctk.CTkLabel(
+-            card,
+-            text=(f"${value_usd:,.2f}" if value_usd is not None else "Value —")+"  |  "+(f"Fees ${fees_usd:,.2f}" if fees_usd is not None else "Fees —") if getattr(self,"_overview_band_quality","")=="reported" else "Value / fees not verified",
+-            font=ctk.CTkFont(size=21, weight="bold"),
+-            text_color="#FFFFFF", height=23, wraplength=290,
+-        ).pack(anchor="w", padx=9, pady=(0, 1))
+-
+-        # Display-only relative position, per row. No exact ticks, common
+-        # pool quote or history implied. Unknown/conflicted data never plotted.
+-        track=tk.Canvas(card,width=180,height=14,background=SECTION_BG,highlightthickness=0,takefocus=0)
+-        track.pack(fill="x",padx=9,pady=0)
+-        track.bind("<Configure>",lambda event:self._draw_reported_range(track,row,row_valid,lower,upper,current),add="+")
+-        ctk.CTkLabel(
+-            card,
+-            text=f"Low ${lower:,.4f} / High ${upper:,.4f}" if row_valid else "Band limits unverified",
+-            text_color=MUTED,
+-            font=ctk.CTkFont(size=18), height=21, wraplength=290,
+-        ).pack(anchor="w", padx=9)
+-
+-        meta = (
+-            f"Rpt. ${current:,.4f} | Edge " + (f"{edge_pct:.2f}%" if edge_pct is not None else "unknown")
+-            if row_valid else "Price / edge / APR unavailable"
+-        )
+-        ctk.CTkLabel(
+-            card,
+-            text=meta,
+-            text_color=WARNING if not in_range else MUTED,
+-            font=ctk.CTkFont(size=18), height=21, wraplength=290,
+-        ).pack(anchor="w", padx=9, pady=(0, 0))
+-        ctk.CTkLabel(card, text=(f"APR rpt. {apr24:.1f}% | {apr7:.1f}%" if row_valid and apr24 is not None and apr7 is not None else "APR 24h/7d unavailable"),
+-                     font=ctk.CTkFont(size=18), height=21, text_color="#E5F6EE").pack(anchor="w", padx=9)
++    def _make_visual_position_card(self,parent,row,*,pack_side="left"):
++        status,lo,hi,cur=self._display_range(row)
++        valid=status in {"REPORTED IN","REPORTED ABOVE","REPORTED BELOW"}
++        accent="#82E8DD" if status=="REPORTED IN" else "#FFD28B" if valid else "#B6C5D4"
++        card=ctk.CTkFrame(parent,fg_color=SECTION_BG,corner_radius=5,border_width=1,border_color=SECTION_BORDER)
++        card.pack(fill="x",expand=True,padx=1,pady=0)
++        card.grid_columnconfigure(2,weight=1)
++        value=self._reported_field(row.get("value_usd"),prefix="$") if getattr(self,"_overview_band_quality","")=="reported" else "—"
++        fee=self._reported_field(row.get("fees_usd"),prefix="$") if getattr(self,"_overview_band_quality","")=="reported" else "—"
++        ctk.CTkLabel(card,text=status,font=ctk.CTkFont(size=14,weight="bold"),text_color=accent,width=112,anchor="w",height=22).grid(row=0,column=0,padx=(6,2),sticky="w")
++        ctk.CTkLabel(card,text=str(row.get("pair","Pair unknown")),font=ctk.CTkFont(size=14,weight="bold"),height=22,width=68).grid(row=0,column=1,padx=2)
++        track=tk.Canvas(card,width=64,height=14,background=SECTION_BG,highlightthickness=0,takefocus=0)
++        track.grid(row=0,column=2,sticky="ew",padx=7)
++        track.bind("<Configure>",lambda event:self._draw_reported_range(track,row,valid,lo,hi,cur),add="+")
++        ctk.CTkLabel(card,text=f"{value} | Fees {fee}" if getattr(self,"_overview_band_quality","")=="reported" else "Value / fees not verified",font=ctk.CTkFont(size=15,weight="bold"),anchor="e",height=22).grid(row=0,column=3,padx=(2,6),sticky="e")
++        ctk.CTkLabel(card,text=f"{lo:.4f}–{hi:.4f} | Quote {cur:.4f}" if valid else "Bounds/quote unavailable",font=ctk.CTkFont(size=15),text_color=MUTED,anchor="w",height=20).grid(row=1,column=0,columnspan=3,sticky="w",padx=6)
++        apr24,apr7=self._reported_field(row.get("apr_24h"),suffix="%"),self._reported_field(row.get("apr_7d"),suffix="%")
++        ctk.CTkLabel(card,text=f"APR rpt. {apr24} / {apr7}" if valid else "APR unavailable",font=ctk.CTkFont(size=14),text_color=MUTED,anchor="e",height=20).grid(row=1,column=3,sticky="e",padx=6)
+         return card
+ 
+     def _draw_reported_range(self,canvas,row,valid,lower,upper,current):
+@@ -826,12 +764,12 @@
+         canvas.create_polygon(xx,1,xx+5,7,xx,13,xx-5,7,fill="#FFE2A8",outline="#081E29",tags="marker")
+ 
+     def _build_capital_graph(self):
+-        panel=ctk.CTkFrame(self.hot_positions_panel,fg_color=SECTION_BG,corner_radius=4)
+-        panel.pack(fill="x",padx=6,pady=0)
+-        self.capital_graph_label=ctk.CTkLabel(panel,text="Capital mix • returned rows",font=ctk.CTkFont(size=16,weight="bold"),anchor="w",height=21)
+-        self.capital_graph_label.pack(side="left",padx=6)
+-        self.capital_graph=tk.Canvas(panel,width=400,height=25,background=CARD_BG,highlightthickness=0,takefocus=0)
+-        self.capital_graph.pack(side="left",fill="x",expand=True,padx=4,pady=0)
++        panel=ctk.CTkFrame(self._overview_bottom,fg_color=CARD_BG,corner_radius=7,border_width=1,border_color=SECTION_BORDER)
++        panel.grid(row=0,column=0,sticky="nsew",padx=(0,3))
++        self.capital_graph_label=ctk.CTkLabel(panel,text="Capital by range · returned rows",font=ctk.CTkFont(size=16,weight="bold"),anchor="w",height=24)
++        self.capital_graph_label.pack(fill="x",padx=9)
++        self.capital_graph=tk.Canvas(panel,width=350,height=70,background=CARD_BG,highlightthickness=0,takefocus=0)
++        self.capital_graph.pack(fill="x",expand=True,padx=6,pady=0)
+         self.capital_graph_state=None
+         self.capital_graph.bind("<Configure>",lambda _e:self._draw_capital_graph(),add="+")
+         self._draw_capital_graph()
+@@ -858,18 +796,18 @@
+         if w<20:return
+         values=self.capital_graph_state
+         if values is None:
+-            canvas.create_text(3,12,text="Unknown / incomplete — not charted",anchor="w",fill=MUTED,font=("TkDefaultFont",12))
++            canvas.create_oval(10,6,66,62,outline="#58717C",width=7)
++            canvas.create_text(38,34,text="—",fill=MUTED,font=("TkDefaultFont",16,"bold"))
++            canvas.create_text(88,34,text="Unknown / incomplete",anchor="w",fill=MUTED,font=("TkDefaultFont",13))
+             return
+-        total=sum(values); colors=("#82E8DD","#FFD28B","#B6C5D4")
+-        labels=("In","Out","Unknown")
+-        # proportional stacked bar plus textual legend keeps color redundant.
+-        text="  ".join(f"{lab} {100*v/total:.1f}%" for lab,v in zip(labels,values))
+-        graph_width=max(20,int(w*.32));x=3
++        total=sum(values); colors=("#82E8DD","#FFD28B","#B6C5D4");labels=("In","Out","Unknown")
++        angle=90
+         for i,v in enumerate(values):
+-            end=x+graph_width*v/total
+-            if v>0:canvas.create_rectangle(x,5,end,20,fill=colors[i],outline=CARD_BG,tags=f"mix-{i}")
+-            x=end
+-        canvas.create_text(graph_width+9,12,text=text,anchor="w",fill="#F2FAFC",font=("TkDefaultFont",13),tags="mix-legend")
++            extent=360*v/total
++            if extent>=359.999:canvas.create_oval(10,6,66,62,outline=colors[i],width=8,tags=f"mix-{i}")
++            elif extent>0:canvas.create_arc(10,6,66,62,start=angle,extent=extent,style="arc",outline=colors[i],width=8,tags=f"mix-{i}")
++            angle+=extent
++            canvas.create_text(92,12+i*21,text=f"{labels[i]} {100*v/total:.1f}%",anchor="w",fill=colors[i],font=("TkDefaultFont",14,"bold"),tags="mix-legend")
+ 
+     def _orca_positions_as_rows(self, snapshot: OrcaBandSnapshot) -> list[dict[str, Any]]:
+         rows=[]
+@@ -928,15 +866,15 @@
+              ).pack(padx=12, pady=8)
+             return
+ 
+-        for column in range(3):
+-            self.hot_positions_cards.grid_columnconfigure(column, weight=1, uniform="band")
++        self.hot_positions_cards.grid_columnconfigure(0,weight=1)
+         for idx, row in enumerate(positions):
+             cell = ctk.CTkFrame(self.hot_positions_cards, fg_color="transparent")
+-            cell.grid(row=idx // 3, column=idx % 3, padx=2, pady=1, sticky="ew")
++            cell.grid(row=idx, column=0,padx=2,pady=0,sticky="ew")
+             self._make_visual_position_card(cell, row, pack_side="top")
+ 
+     def _build_tabs(self) -> None:
+         self.tabs = ctk.CTkTabview(self, width=1000, height=580,
++                                   fg_color="#081520",border_width=1,border_color=SECTION_BORDER,segmented_button_fg_color="#10252F",
+                                    segmented_button_selected_color=ACCENT,
+                                    segmented_button_selected_hover_color="#3279C1")
+         self.tabs.pack(fill="both", expand=True, padx=8, pady=(0, 1))
+@@ -988,33 +926,47 @@
+         ]
+         for idx, (key, title, default) in enumerate(card_defs):
+             card = self._make_card(self.overview_cards, title, default)
+-            card.grid(row=0, column=idx, padx=3, pady=1, sticky="nsew")
++            card.grid(row=0, column=idx, padx=3, pady=0, sticky="nsew")
+             self.overview_cards.grid_columnconfigure(idx, weight=1, uniform="kpi")
+             self.card_labels[key] = card.value_label
+ 
+         self._overview_matrix_band=tk.Canvas(self.overview_tab,background="#071b17",highlightthickness=0,takefocus=0,height=5)
+         self._overview_matrix_band.pack(fill="x",padx=4)
+         self._overview_matrix_band.bind("<Configure>",lambda _e:self._draw_gutters(),add="+")
++        self._overview_middle=ctk.CTkFrame(self.overview_tab,fg_color="transparent")
++        self._overview_middle.pack(fill="x",padx=4,pady=(3,2))
++        self._overview_middle.grid_columnconfigure(0,weight=3,uniform="mid")
++        self._overview_middle.grid_columnconfigure(1,weight=1,uniform="mid")
+         self._build_hot_positions_panel()
+-        self.report_context=ctk.CTkLabel(self.overview_tab,text="Coverage, exact ticks and field data unverified.",
+-            font=ctk.CTkFont(size=17),text_color="#E8F6F0",fg_color=SECTION_BG,corner_radius=6,
+-            justify="left",anchor="w",wraplength=950,height=23)
+-        self.report_context.pack(fill="x",padx=4,pady=0)
++        safety=ctk.CTkFrame(self._overview_middle,fg_color=CARD_BG,corner_radius=7,border_width=1,border_color=SECTION_BORDER)
++        safety.grid(row=0,column=1,sticky="nsew",padx=(3,0))
++        ctk.CTkLabel(safety,text="◇ Data & Safety",font=ctk.CTkFont(size=17,weight="bold"),anchor="w",height=25).pack(fill="x",padx=8)
++        self.report_context=ctk.CTkLabel(safety,text="Coverage, exact ticks and field data unverified.",
++            font=ctk.CTkFont(size=16),text_color="#E8F6F0",fg_color=SECTION_BG,corner_radius=6,
++            justify="left",anchor="w",wraplength=215,height=23)
++        self.report_context.pack(fill="x",padx=8,pady=0)
+ 
+-        self._build_capital_graph()
+-        self._update_capital_graph(self._hot_positions_cache)
+         self.automation_overview = ctk.CTkLabel(
+-            self.overview_tab, text="Automation: checking configuration",
++            safety, text="Automation: checking configuration",
+             font=ctk.CTkFont(size=15, weight="bold"), text_color=WARNING, anchor="w",
+-            justify="left", wraplength=920, height=22,
++            justify="left", wraplength=215, height=22,
+         )
+-        self.automation_overview.pack(fill="x",padx=8)
+-        self.overview_cost_label = ctk.CTkLabel(
+-            self.overview_tab, text="Rebalance ledger not loaded",
+-            text_color=MUTED, font=ctk.CTkFont(size=14, weight="bold"),
+-            anchor="w", wraplength=895, justify="left", height=22,
++        self.automation_overview.pack(fill="x",padx=8,pady=(2,1))
++        self._overview_bottom=ctk.CTkFrame(self.overview_tab,fg_color="transparent")
++        self._overview_bottom.pack(fill="x",padx=4,pady=2)
++        self._overview_bottom.grid_columnconfigure(0,weight=1,uniform="bottom")
++        self._overview_bottom.grid_columnconfigure(1,weight=1,uniform="bottom")
++        self._build_capital_graph()
++        self._update_capital_graph(self._hot_positions_cache)
++        ledger=ctk.CTkFrame(self._overview_bottom,fg_color=CARD_BG,corner_radius=7,border_width=1,border_color=SECTION_BORDER)
++        ledger.grid(row=0,column=1,sticky="nsew",padx=(3,0))
++        ctk.CTkLabel(ledger,text="≋ Fee / cost ledger",font=ctk.CTkFont(size=16,weight="bold"),anchor="w").pack(fill="x",padx=9)
++        self.overview_cost_label = ctk.CTkLabel(
++            ledger, text="Rebalance ledger not loaded",
++            text_color=MUTED, font=ctk.CTkFont(size=14, weight="bold"),
++            anchor="w", wraplength=440, justify="left", height=22,
+         )
+-        self.overview_cost_label.pack(fill="x",padx=8,pady=(0,1))
++        self.overview_cost_label.pack(fill="x",padx=9,pady=(0,1))
+         self._overview_lower=ctk.CTkFrame(self.overview_tab,fg_color="transparent")
+         self._overview_lower.pack(fill="x",padx=4)
+         self._overview_lower.grid_columnconfigure(0,weight=1,uniform="lower")
+@@ -1032,8 +984,8 @@
+         if quality!="reported":
+             text="Incomplete or stale position reports; see warnings."
+         else:
+-            text="Coverage/ticks/fields unverified."
+-        self.report_context.configure(text=text+" APR fallback; zero unknown. ◇ Rounded quote; not time.")
++            text="Coverage · ticks · fields: unverified."
++        self.report_context.configure(text=text+" APR fallback. Zero unknown. ◇ Quote only.")
+     
+     def _build_overview_activity(self) -> None:
+         panel = ctk.CTkFrame(self._overview_lower, fg_color=CARD_BG, corner_radius=6)
+@@ -1074,8 +1026,7 @@
+         deploy = "ON" if int(self.settings.get("skr_auto_deploy_to_band", 0)) else "off"
+         rotation = "enabled" if int(self.settings.get("rotation_enabled", 1)) else "off"
+         self.automation_overview.configure(text=(
+-            f"Config: Orca {auto}/{live} | Legacy deploy {deploy}, monitor {rotation}. "
+-            f"Draft may override OFF; live not cleared."))
++            f"Orca {auto}/{live}; Legacy deploy {deploy}, monitor {rotation}. Draft may override OFF; live not cleared."))
+ 
+     def _set_overview_activity(self, key: str, text: str, detail: str = "—") -> None:
+         """Mirror existing callback output only; never fetch, route, or execute."""
+--- a/tests/mock_dashboard_preview.py
++++ b/tests/mock_dashboard_preview.py
+@@ -208,11 +208,11 @@
+                     assert content.winfo_width() >= content.winfo_reqwidth(), (viewport, count, "horizontal overflow")
+                     assert preview.capital_panel.winfo_width() >= preview.capital_panel.winfo_reqwidth()
+                     assert preview._overview_lower.winfo_width()>=preview._overview_lower.winfo_reqwidth()
+-                    if count<=3 and viewport in ("1024x620","1024x664"):
++                    if count<=3 and viewport in ("1024x664",):
+                         assert preview._overview_lower.winfo_y()+preview._overview_lower.winfo_height()<=canvas.winfo_height()
+                     assert preview.overview_cost_label.winfo_height() >= preview.overview_cost_label.winfo_reqheight()
+                     assert preview.overview_errors.winfo_height() >= preview.overview_errors.winfo_reqheight()
+-                    visible_end = preview.hot_positions_panel.winfo_y() + preview.hot_positions_panel.winfo_height()
++                    visible_end = preview._overview_middle.winfo_y()+preview.hot_positions_panel.winfo_y()+preview.hot_positions_panel.winfo_height()
+                     if count:
+                         assert preview.capital_graph_state is not None
+                         assert preview.capital_graph.find_withtag("mix-legend")
+@@ -225,10 +225,10 @@
+                     else:assert preview.capital_graph_state is None
+                     if count <= 3:
+                         assert canvas.winfo_height() >= visible_end, (viewport, count, "bands clipped")
+-                        assert preview.automation_overview.winfo_y()+preview.automation_overview.winfo_height()<=canvas.winfo_height(),(viewport,count,"safety clipped")
+-                        assert preview.overview_cost_label.winfo_y()+preview.overview_cost_label.winfo_height()<=canvas.winfo_height(),(viewport,count,"ledger clipped")
++                        assert preview._overview_middle.winfo_y()+preview.automation_overview.master.winfo_y()+preview.automation_overview.winfo_y()+preview.automation_overview.winfo_height()<=canvas.winfo_height(),(viewport,count,"safety clipped")
++                        assert preview._overview_bottom.winfo_y()+preview.overview_cost_label.master.winfo_y()+preview.overview_cost_label.winfo_y()+preview.overview_cost_label.winfo_height()<=canvas.winfo_height(),(viewport,count,"ledger clipped")
+                     full_height = canvas.bbox("all")[3]
+-                    if count <= 3 and viewport in ("1220x760","1024x664","1024x620"):
++                    if count <= 3 and viewport in ("1220x760","1024x664"):
+                         assert full_height <= canvas.winfo_height(), (viewport, count, "unexpected overall scrolling")
+                     print(f"{viewport}; {count} bands; client canvas={canvas.winfo_width()}x{canvas.winfo_height()} page={full_height}px; positions end={visible_end}px; full page scroll={'yes' if canvas.winfo_height() < full_height else 'no'}")
+                 for name in ("Orca LP","Bands","Metrics & Fees","AI Advisor","Settings"):

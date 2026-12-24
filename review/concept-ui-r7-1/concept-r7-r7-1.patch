@@ -1,0 +1,85 @@
+--- a/src/ui/app.py
++++ b/src/ui/app.py
+@@ -326,11 +326,11 @@
+         columns.grid_columnconfigure(0, weight=1)
+ 
+         self.capital_hot_col = ctk.CTkFrame(
+-            columns, fg_color=SECTION_BG, corner_radius=12, border_width=1, border_color=SECTION_BORDER
++            columns, fg_color=SECTION_BG, corner_radius=4, border_width=0
+         )
+-        self.capital_hot_col.grid(row=1, column=0, sticky="nsew")
++        self.capital_hot_col.grid(row=1, column=0, sticky="nsew",pady=(1,0))
+         self.capital_main_col = ctk.CTkFrame(
+-            columns, fg_color=SECTION_BG, corner_radius=12, border_width=1, border_color=SECTION_BORDER
++            columns, fg_color=SECTION_BG, corner_radius=4, border_width=0
+         )
+         self.capital_main_col.grid(row=0, column=0, sticky="nsew")
+ 
+@@ -374,7 +374,7 @@
+             parent,
+             text=title.replace(" wallet • reported"," · rpt."),
+             font=ctk.CTkFont(size=15, weight="bold"), height=20, text_color="#FFFFFF",
+-        ).pack(anchor="w", padx=5, pady=0)
++         ).pack(anchor="w", padx=7, pady=(1,0))
+         grid = ctk.CTkFrame(parent, fg_color="transparent")
+         grid.pack(fill="x", padx=4, pady=(0, 1))
+         visible_index = 0
+@@ -732,8 +732,8 @@
+         card.grid_columnconfigure(2,weight=1)
+         value=self._reported_field(row.get("value_usd"),prefix="$") if getattr(self,"_overview_band_quality","")=="reported" else "—"
+         fee=self._reported_field(row.get("fees_usd"),prefix="$") if getattr(self,"_overview_band_quality","")=="reported" else "—"
+-        ctk.CTkLabel(card,text=status,font=ctk.CTkFont(size=14,weight="bold"),text_color=accent,width=112,anchor="w",height=22).grid(row=0,column=0,padx=(6,2),sticky="w")
+-        ctk.CTkLabel(card,text=str(row.get("pair","Pair unknown")),font=ctk.CTkFont(size=14,weight="bold"),height=22,width=68).grid(row=0,column=1,padx=2)
++        ctk.CTkLabel(card,text=status,font=ctk.CTkFont(size=15,weight="bold"),text_color=accent,width=112,anchor="w",height=22).grid(row=0,column=0,padx=(6,2),sticky="w")
++        ctk.CTkLabel(card,text=str(row.get("pair","Pair unknown")),font=ctk.CTkFont(size=15,weight="bold"),height=22,width=68).grid(row=0,column=1,padx=2)
+         track=tk.Canvas(card,width=64,height=14,background=SECTION_BG,highlightthickness=0,takefocus=0)
+         track.grid(row=0,column=2,sticky="ew",padx=7)
+         track.bind("<Configure>",lambda event:self._draw_reported_range(track,row,valid,lo,hi,cur),add="+")
+@@ -1004,17 +1004,17 @@
+             ("advisor", "Advisor", "Not requested"),
+ 
+         )):
+-            cell = ctk.CTkFrame(panel, fg_color=SECTION_BG, corner_radius=4)
+-            cell.grid(row=index // 2, column=index % 2, sticky="nsew", padx=2, pady=0)
++            cell = ctk.CTkFrame(panel, fg_color=SECTION_BG, corner_radius=2)
++            cell.grid(row=index // 2, column=index % 2, sticky="nsew", padx=2, pady=1)
+             value = ctk.CTkLabel(cell, text=f"{title}: {text}", text_color="#FFFFFF", height=20,
+                                 font=ctk.CTkFont(size=17, weight="bold"), anchor="w", justify="left",
+                                 wraplength=225)
+-            value.pack(fill="x", padx=5, pady=0)
++            value.pack(fill="x", padx=7, pady=(1,0))
+             self.overview_activity_labels[key] = value
+             self.overview_activity_titles[key] = title
+             details = ctk.CTkLabel(cell, text="—", text_color=MUTED, height=17,
+                          font=ctk.CTkFont(size=16), anchor="w", justify="left", wraplength=225)
+-            details.pack(fill="x", padx=5, pady=0)
++            details.pack(fill="x", padx=7, pady=(0,1))
+             self.overview_activity_details[key] = details
+ 
+     def _show_automation_status(self) -> None:
+@@ -1026,7 +1026,7 @@
+         deploy = "ON" if int(self.settings.get("skr_auto_deploy_to_band", 0)) else "off"
+         rotation = "enabled" if int(self.settings.get("rotation_enabled", 1)) else "off"
+         self.automation_overview.configure(text=(
+-            f"Orca {auto}/{live}; Legacy deploy {deploy}, monitor {rotation}. Draft may override OFF; live not cleared."))
++            f"Config: Orca {auto}/{live}; Legacy deploy {deploy}, monitor {rotation}. Draft may override OFF; live not cleared."))
+ 
+     def _set_overview_activity(self, key: str, text: str, detail: str = "—") -> None:
+         """Mirror existing callback output only; never fetch, route, or execute."""
+--- a/tests/mock_dashboard_preview.py
++++ b/tests/mock_dashboard_preview.py
+@@ -247,12 +247,12 @@
+             # presentation, assert legacy and Orca active settings remain visible.
+             preview.settings.update(orca_auto_rebalance_enabled=1,orca_auto_live=1,skr_auto_deploy_to_band=1,rotation_enabled=1)
+             preview._show_automation_status()
+-            assert "Orca ON/LIVE" in preview.automation_overview.cget("text")
++            assert "Config: Orca ON/LIVE" in preview.automation_overview.cget("text")
+             assert "Legacy deploy ON" in preview.automation_overview.cget("text")
+             assert "monitor enabled" in preview.automation_overview.cget("text")
+             preview.settings.update(orca_auto_rebalance_enabled=0,orca_auto_live=0,skr_auto_deploy_to_band=0,rotation_enabled=0)
+             preview._show_automation_status()
+-            assert "Orca off/dry-run" in preview.automation_overview.cget("text")
++            assert "Config: Orca off/dry-run" in preview.automation_overview.cget("text")
+             assert "Legacy deploy off" in preview.automation_overview.cget("text")
+             assert "monitor off" in preview.automation_overview.cget("text")
+             assert all(w.winfo_manager() for w in (preview.orca_auto_switch,preview.orca_live_switch,preview.skr_auto_deploy_switch))

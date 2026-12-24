@@ -1,0 +1,18 @@
+✔ frozen draft rejects live input before reservation and invalid owner (8.740208ms)
+✔ actual SDK synthetic nonempty joins five fixed finalized reads (22.892791ms)
+✔ empty and mixed/bundle distinctions (25.17525ms)
+✔ HTTP redirect, RPC error and wrong wire ID no range and failure cooldown (12.563833ms)
+✔ cancel before calls and strict local endpoints (2.438333ms)
+✔ private factory not exported, grant required, durable replay across restart (11.037125ms)
+✔ concurrent other grant blocked before second request; cancel retains lease across restart (6.787542ms)
+✔ deadline and late response retain lease; no next egress (5248.810916ms)
+✔ malformed correlation retains lease, validated terminal response clears (18.93125ms)
+✔ pre-existing crash marker blocks new sample across restart (2.856292ms)
+ℹ tests 10
+ℹ suites 0
+ℹ pass 10
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 5469.964875

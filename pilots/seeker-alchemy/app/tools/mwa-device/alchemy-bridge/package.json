@@ -1,0 +1,6 @@
+{
+  "name": "clmm-alchemy-pilot",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Foreground-only Alchemy Account Archive transport for the private Android pilot"
+}

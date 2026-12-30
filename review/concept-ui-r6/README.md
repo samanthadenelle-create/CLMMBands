@@ -1,0 +1,3 @@
+# Concept UI R6 — isolated review artifact
+
+Patch targets the frozen local V5 source, not necessarily the remote main baseline. Do not apply blindly. This branch is an archive of independently reviewed scratch changes; no production installation, deployment or startup. Three synthetic positions fit in a 1024x620 Tk client with 16px spare. 1024x600 overflows 4px, 580 overflows 24px. Actual desktop including chrome not verified. More rows/long warnings and detail tabs require scrolling. All 42 original action mappings retained; new visual navigation and optional static-default motion only. Chart uses reported capital for unique returned rows, no owner completeness or elapsed duration claim. No user data, wallet or provider calls. Exact patch and test output included.

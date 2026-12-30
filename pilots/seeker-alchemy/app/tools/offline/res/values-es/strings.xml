@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- AI draft for Spanish language review. -->
+    <string name="no_browser">No hay ningún navegador disponible</string>
+</resources>

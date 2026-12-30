@@ -1,0 +1,109 @@
+{
+  "abi": "arm64-v8a",
+  "apkSha256": {
+    "CLMMBands-Seeker-alchemy-mwa-test.apk": "a0fa07eb6a6d9b4327af7bd5af08ca766afc479098a70e7e9a772443bc709f94",
+    "CLMMBands-Seeker-alchemy-mwa-unsigned.apk": "b83392764387a69987f1391446774bf0e7ba605f2aeb33a56f368af2b2f8a561",
+    "CLMMBands-Seeker-offline-test.apk": "293882f4ce5ba26a47e5bcd8015211aa7487f641d4b714c68c289a6e1ab8ffa9"
+  },
+  "appFiles": 178,
+  "appManifestDigest": "156c64b3f1e74939ed9cab6f829a736f20944c9e9b2194b2a592eef12eb92166",
+  "nodeSuites": {
+    "tests-alchemyPilot.test.cjs.log": {
+      "fail": 0,
+      "pass": 15,
+      "skipped": 0,
+      "tests": 15
+    },
+    "tests-cooldown.test.cjs.log": {
+      "fail": 0,
+      "pass": 13,
+      "skipped": 0,
+      "tests": 13
+    },
+    "tests-foreground.test.cjs.log": {
+      "fail": 0,
+      "pass": 57,
+      "skipped": 0,
+      "tests": 57
+    },
+    "tests-frontend.test.cjs.log": {
+      "fail": 0,
+      "pass": 9,
+      "skipped": 0,
+      "tests": 9
+    },
+    "tests-localization.test.cjs.log": {
+      "fail": 0,
+      "pass": 10,
+      "skipped": 0,
+      "tests": 10
+    },
+    "tests-mockHandoff.test.cjs.log": {
+      "fail": 0,
+      "pass": 15,
+      "skipped": 0,
+      "tests": 15
+    },
+    "tests-monitor.test.cjs.log": {
+      "fail": 0,
+      "pass": 7,
+      "skipped": 0,
+      "tests": 7
+    },
+    "tests-mwa.test.cjs.log": {
+      "fail": 0,
+      "pass": 6,
+      "skipped": 0,
+      "tests": 6
+    },
+    "tests-officialHandoff.test.cjs.log": {
+      "fail": 0,
+      "pass": 17,
+      "skipped": 0,
+      "tests": 17
+    },
+    "tests-sdk.test.cjs.log": {
+      "fail": 0,
+      "pass": 1,
+      "skipped": 0,
+      "tests": 1
+    },
+    "tests-seekerReader.test.cjs.log": {
+      "fail": 0,
+      "pass": 51,
+      "skipped": 0,
+      "tests": 51
+    }
+  },
+  "offlineDeviceRead": {
+    "count": 4,
+    "displayedRows": [
+      "Range [0, 64) \u00b7 Liquidity 1208925819614629174706181",
+      "Range [-64, 64) \u00b7 Liquidity 0",
+      "Range [-128, 128) \u00b7 Liquidity 10",
+      "Range [-64, 0) \u00b7 Liquidity 9"
+    ],
+    "egress": "denied",
+    "fixtureTransport": "in-memory Android OkHttp interceptor",
+    "slot": 700
+  },
+  "offlineReadArtifact": "CLMMBands-Seeker-offline-test.apk",
+  "package": "com.clmmbands.monitor.beta.alchemypilot",
+  "providerEntitlementTest": "pending paid credential and designated account",
+  "review": "independent source review passed for WIP checkpoint",
+  "scope": "AP-01 v2",
+  "typescript": "passed",
+  "walletArtifact": "CLMMBands-Seeker-alchemy-mwa-test.apk",
+  "walletRehearsal": {
+    "approval": "mainnet-beta",
+    "artifact": "alchemy-mwa",
+    "credentialRequired": true,
+    "declineCleared": true,
+    "disconnected": true,
+    "networkPolicy": "external egress denied",
+    "providerCredentialEntered": false,
+    "returnedAccounts": 3,
+    "selectedSecond": true,
+    "thirdPartyWallet": "Solana Mobile fakewallet v1 release 2.1.1"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "clmm-mock-wallet",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Android-only offline mock handoff for the CLMMBands development build"
+}

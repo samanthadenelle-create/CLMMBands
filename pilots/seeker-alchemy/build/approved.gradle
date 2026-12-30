@@ -1,0 +1,46 @@
+def scope = { handler ->
+    handler.all { r ->
+        if (!(r instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository)) {
+            // Gradle places wrapped copies of the validated pluginManagement repos here.
+            if (r.name in ['__plugin_repository__MavenRepo','__plugin_repository__Google','__plugin_repository__Gradle Central Plugin Repository'] && r.class.name.startsWith('org.gradle.')) return
+            throw new GradleException("Unexpected repository type " + r.name + " " + r.class.name)
+        }
+        def u = r.url
+        if (u.scheme == 'file' && new File(u).canonicalPath.startsWith(System.getenv("BUILD_APP") + "/")) return
+        if (u.scheme == 'file' && new File(u).canonicalPath == System.getProperty("user.home") + "/.m2/repository") {
+            r.content { excludeGroupByRegex(".*") }
+            return
+        }
+        if (u.scheme == 'https' && u.host in ['www.jitpack.io','jitpack.io']) {
+            r.content { excludeGroupByRegex(".*") }
+            return
+        }
+        def allowed = ['https://plugins.gradle.org/m2/', 'https://repo.maven.apache.org/maven2/', 'https://dl.google.com/dl/android/maven2/']
+        if (!allowed.contains(u.toString().replaceAll('/+$','')+'/')) {
+            throw new GradleException("Unapproved repository " + u.host)
+        }
+    }
+}
+gradle.beforeSettings { s ->
+    scope(s.pluginManagement.repositories)
+    scope(s.dependencyResolutionManagement.repositories)
+    scope(s.buildscript.repositories)
+}
+gradle.beforeProject { p ->
+    scope(p.repositories)
+    scope(p.buildscript.repositories)
+}
+
+gradle.beforeProject { p ->
+    ['com.android.application','com.android.library'].each { id ->
+        p.pluginManager.withPlugin(id) {
+            p.androidComponents.finalizeDsl { dsl ->
+                def tool = dsl.externalNativeBuild.cmake
+                if (!tool.version) tool.version = '3.30.5'
+                if (p.name == 'expo-modules-core') {
+                    dsl.defaultConfig.externalNativeBuild.cmake.arguments.add("-DCMAKE_PROJECT_expo-modules-core_INCLUDE=${System.getenv('PILOT_BUILD_TOOLS')}/worklets.cmake")
+                }
+            }
+        }
+    }
+}

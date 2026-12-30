@@ -1,0 +1,7 @@
+gradle.beforeProject { p ->
+  p.pluginManager.withPlugin("com.android.application") {
+    p.androidComponents.finalizeDsl { d ->
+      d.buildTypes.debug.applicationIdSuffix = '.alchemypilot'
+    }
+  }
+}

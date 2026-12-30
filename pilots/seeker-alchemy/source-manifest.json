@@ -1,0 +1,714 @@
+{
+  ".gitignore": {
+    "mode": "0o644",
+    "sha256": "5936b94a73a28b6735de672b54c2c058a33c9ae1edb62d87d6a4418e14447805"
+  },
+  "AGENTS.md": {
+    "mode": "0o644",
+    "sha256": "dd596f311f51fc4409943e287089b028343d613d81f9f63bd163d24a9cabdd20"
+  },
+  "App.tsx": {
+    "mode": "0o644",
+    "sha256": "027a949da90a0d6c4133a2cc47676a0b6a000d464233c5c765402173a14bc1fa"
+  },
+  "LICENSE": {
+    "mode": "0o644",
+    "sha256": "fb3ca4a837f5779e83cef89b78253a8949cfb9429c340309f62d0465ec6610b4"
+  },
+  "README.md": {
+    "mode": "0o644",
+    "sha256": "acd40505dc1048ff9c67642966eaf99dcbd6518ef6b997749bb3bc584ce820e4"
+  },
+  "app.json": {
+    "mode": "0o644",
+    "sha256": "e546123d2c68106d843ebe16c1295d25fc2abca43e88688b41f3dbddd91123c4"
+  },
+  "assets/android-icon-background.png": {
+    "mode": "0o644",
+    "sha256": "fb139c2dee362ebf2070e23b96da6fc0d43f8492de38b8af1fd7223e19b5861d"
+  },
+  "assets/android-icon-foreground.png": {
+    "mode": "0o644",
+    "sha256": "9e3d0315a33c6799de601dd34cd8bf8cc3a8d16f3bf75592baec2ceb7240b391"
+  },
+  "assets/android-icon-monochrome.png": {
+    "mode": "0o644",
+    "sha256": "6371fc2c12e33ad2215a86c281db3d682a81bebe7c957a842c13b8bf00cceb83"
+  },
+  "assets/favicon.png": {
+    "mode": "0o644",
+    "sha256": "a4e030697a7571b3e95d31860e4da55d2f98e5e861e2b55e414f45a8556828ba"
+  },
+  "assets/icon.png": {
+    "mode": "0o644",
+    "sha256": "119462bb78eb240a65c869fc067ee599639b3cb5a41953f25c07b17d2a8c7e0f"
+  },
+  "assets/motion/000.jpg": {
+    "mode": "0o644",
+    "sha256": "1fc5c7c1371d2278f428ae6567f7ec1f9f9bf13fa0d19a9e2e1f25a932889b57"
+  },
+  "assets/motion/001.jpg": {
+    "mode": "0o644",
+    "sha256": "dc06af44f4f2d98020c8feea65b05e976d1bc20c8afb8126a82527a3dbde622f"
+  },
+  "assets/motion/002.jpg": {
+    "mode": "0o644",
+    "sha256": "39a1578e2f6e58cf2c0e0d7c62240a216185282e5baea12c57f08ace364d66ec"
+  },
+  "assets/motion/003.jpg": {
+    "mode": "0o644",
+    "sha256": "ddbb60a01fa8304b127667ab27662c645509077f560af7a3aeb218bf62a04913"
+  },
+  "assets/motion/004.jpg": {
+    "mode": "0o644",
+    "sha256": "50df58b31bd258a3de5f56599e9c5d82d8558f5c12ad0d913756ae3d53118e72"
+  },
+  "assets/motion/005.jpg": {
+    "mode": "0o644",
+    "sha256": "4ccdb5bf9b0f515e7240a0df58c722a2634c3d9dbfbc7ce42b2b9e0aa47eed7b"
+  },
+  "assets/motion/006.jpg": {
+    "mode": "0o644",
+    "sha256": "9b3f10a9c70ab86bfd7e7c7d66c561b35d586c67e6fd3a89c0de50faef021f27"
+  },
+  "assets/motion/007.jpg": {
+    "mode": "0o644",
+    "sha256": "c46198776b1b1c0dddbd13a8dba407a62cadc17f5c8fa1a4de56e248d10eddb5"
+  },
+  "assets/motion/008.jpg": {
+    "mode": "0o644",
+    "sha256": "524447f7abd82e3b02e0712d02a0f8fffcdd5dfba90c56e79d898254324b089c"
+  },
+  "assets/motion/009.jpg": {
+    "mode": "0o644",
+    "sha256": "534345f82a37ab6f4ea1a05d15af31a112e303164083d327e6c68553a63b92cd"
+  },
+  "assets/motion/010.jpg": {
+    "mode": "0o644",
+    "sha256": "9d93277949fc3b2322025195b5f217c96a46f8025046bc21374c69873126a63c"
+  },
+  "assets/motion/011.jpg": {
+    "mode": "0o644",
+    "sha256": "b0b5ba7901107b4d27c1d80426b870779e0e73fbbad6497f7b11998c14e65cb4"
+  },
+  "assets/motion/012.jpg": {
+    "mode": "0o644",
+    "sha256": "c92f714cd751ea51e9122c6a64b41d7eab4a707fc8eb10ffc79210557c386923"
+  },
+  "assets/motion/013.jpg": {
+    "mode": "0o644",
+    "sha256": "1fe871085228b3ab17e22d88031de27f84319197c6c29fd49ca675b6bbfe2ad9"
+  },
+  "assets/motion/014.jpg": {
+    "mode": "0o644",
+    "sha256": "30c12fc3c1895dee0cca4af9fbd3a07af25111fbd39f890cad0e52fa1b110714"
+  },
+  "assets/motion/015.jpg": {
+    "mode": "0o644",
+    "sha256": "9a4fdba5eaf1f230847158f30f8676da1943db658bf9b5b0f6d29aee05166f6f"
+  },
+  "assets/motion/016.jpg": {
+    "mode": "0o644",
+    "sha256": "cd58855f8e8263dca401fbca93ea51176e5e1f400a13666e8e932db543b3f8ee"
+  },
+  "assets/motion/017.jpg": {
+    "mode": "0o644",
+    "sha256": "c1184e5d3bd21ef6ef24c47699187b0be6adb0341cd0074bc73915a1ad268245"
+  },
+  "assets/motion/018.jpg": {
+    "mode": "0o644",
+    "sha256": "029e141b90bb98dec1e10e62057336bd6bb749c92fddf22198bfd5d451795eae"
+  },
+  "assets/motion/019.jpg": {
+    "mode": "0o644",
+    "sha256": "918532b256029c5913ff7050067e3fbfa27b969513e0ef2ffd9143521fa8259c"
+  },
+  "assets/motion/020.jpg": {
+    "mode": "0o644",
+    "sha256": "6d6cccc0bcf77e50af141bd39b02b63e2478cdc74ae22dce3c237a78b58042e7"
+  },
+  "assets/motion/021.jpg": {
+    "mode": "0o644",
+    "sha256": "ca9fa7fff09898915f2cf246ff4bd2df5178422532cde6f01036f78d66c1ea4d"
+  },
+  "assets/motion/022.jpg": {
+    "mode": "0o644",
+    "sha256": "d20be05bb3c6ae31adf26caa89a758e02ad490881307266e594cfc07f53c4c77"
+  },
+  "assets/motion/023.jpg": {
+    "mode": "0o644",
+    "sha256": "5555680d2d8f985acd9916f46a4d90625af915fc6bf654f3bc84b84169e6ae91"
+  },
+  "assets/motion/024.jpg": {
+    "mode": "0o644",
+    "sha256": "9d2690aa474d8766f3cf29a852dffaac824eef9bbd7360736da6e80fa4696d1c"
+  },
+  "assets/motion/025.jpg": {
+    "mode": "0o644",
+    "sha256": "1d63530cbb7b3a8a4a980cbe147c3cc725934a6fd169326711c7b6b7930302b8"
+  },
+  "assets/motion/026.jpg": {
+    "mode": "0o644",
+    "sha256": "95a997bb88b4e02ef780c3edb36e682d249f0bcbe4b1a56a2a75a287f6038b61"
+  },
+  "assets/motion/027.jpg": {
+    "mode": "0o644",
+    "sha256": "ff4651875e4cd2a9f4fc4060090d49a2d2667c3535e3ed2e39b8c77431acc129"
+  },
+  "assets/motion/028.jpg": {
+    "mode": "0o644",
+    "sha256": "5e735e1108b98ced7fb993a28f562da1caa1ecdb26470ef38c50e7fb9b3c3695"
+  },
+  "assets/motion/029.jpg": {
+    "mode": "0o644",
+    "sha256": "6be1da58d9caad9b0f727f510b1efaceaaf963b730730bacfea68b9293f42122"
+  },
+  "assets/motion/030.jpg": {
+    "mode": "0o644",
+    "sha256": "edf0b0f0720698ddfc104a638b891c921ff19eb7f391eebfcbcec360fd1c71f3"
+  },
+  "assets/motion/031.jpg": {
+    "mode": "0o644",
+    "sha256": "484694e7c9761f4b4d61a5369299511115a9d8f521d28b201e5c9c7295decba7"
+  },
+  "assets/motion/032.jpg": {
+    "mode": "0o644",
+    "sha256": "bfafc3b17ebdafa9623952e96434ee0164e0109a380288e9a1300a84efb987c9"
+  },
+  "assets/motion/033.jpg": {
+    "mode": "0o644",
+    "sha256": "afd286a9f018e9f0c592ffb75d6f4fc27fa8434a9021cb2fc60482da0716af4a"
+  },
+  "assets/motion/034.jpg": {
+    "mode": "0o644",
+    "sha256": "67f81498477c7db9add99bc3b5b497a4b014e591bd0c639969879e4854233915"
+  },
+  "assets/motion/035.jpg": {
+    "mode": "0o644",
+    "sha256": "af5caae5ebab79c89b47bfd3d72cdb9fb6d3201bbee0a9aa1f57e01c2cb2446a"
+  },
+  "assets/motion/036.jpg": {
+    "mode": "0o644",
+    "sha256": "2b4f8a353c27853a6a8a2f1ac0a45cfe314cfeadae7fc338cde110bbe9bfb606"
+  },
+  "assets/motion/037.jpg": {
+    "mode": "0o644",
+    "sha256": "ea7eb6abfdf5b2b16ce95172afd3b81c0f282ebbe7db5ad882ff760b0ddf57e1"
+  },
+  "assets/motion/038.jpg": {
+    "mode": "0o644",
+    "sha256": "a55e5e4dae398f1bb311d2505a9c42fd2bb72e90283c3e28607490d28c33e415"
+  },
+  "assets/motion/039.jpg": {
+    "mode": "0o644",
+    "sha256": "8adb75c7887bdafe2d0deb0746c999775b2d3dcf255a8578bfd71a546e1454e8"
+  },
+  "assets/motion/040.jpg": {
+    "mode": "0o644",
+    "sha256": "0a2c3bb27075baf8f345ca5361b665d6f6db2c22f2ac5ec1d3904efa924aef4f"
+  },
+  "assets/motion/041.jpg": {
+    "mode": "0o644",
+    "sha256": "ff72dc9b98e8790557e1d483e8305c8ba575b96f4ada53248803031a7a46e7c2"
+  },
+  "assets/motion/042.jpg": {
+    "mode": "0o644",
+    "sha256": "03a7a0b7f7a990852f4fa6ca642387185d2c19135994d9705a5af9b6e584f93c"
+  },
+  "assets/motion/043.jpg": {
+    "mode": "0o644",
+    "sha256": "82ec5423598802e28f185f631d6cf824dc3d8e123b3715094f8eff4691902b87"
+  },
+  "assets/motion/044.jpg": {
+    "mode": "0o644",
+    "sha256": "93f10d34d3a7713b60fa274558162e3057ccea15cb7f3d040832d546c14db773"
+  },
+  "assets/motion/045.jpg": {
+    "mode": "0o644",
+    "sha256": "25711d9d6391da8f50265d20b71f9715c173739bc146d94c068e501e954f7d56"
+  },
+  "assets/motion/046.jpg": {
+    "mode": "0o644",
+    "sha256": "a6c149933755f93ad6c5344723c3cd6b1dad10def9d24579083c5a7d0a714bba"
+  },
+  "assets/motion/047.jpg": {
+    "mode": "0o644",
+    "sha256": "8d2e3990ec474e0808963292acf9ddf02b0de8ffbf0de103cf57bab1684dc15e"
+  },
+  "assets/motion/048.jpg": {
+    "mode": "0o644",
+    "sha256": "8d14d03026a7e484c7a48911bc83b76f2cac93819bbe703755b8975b971c1ece"
+  },
+  "assets/motion/049.jpg": {
+    "mode": "0o644",
+    "sha256": "b543a8c4f06dec29a831f2f1f1c15f6f4c685a954b89e673ff8b81f119a9eebd"
+  },
+  "assets/motion/050.jpg": {
+    "mode": "0o644",
+    "sha256": "9c076b98cc4d018314cc7bf44227d01bda8c50f9f72e202e4956e6e1c256452c"
+  },
+  "assets/motion/051.jpg": {
+    "mode": "0o644",
+    "sha256": "47edf6a4220fddc25a022db58abe54320686c62fc934456a64179be661d18f93"
+  },
+  "assets/motion/052.jpg": {
+    "mode": "0o644",
+    "sha256": "c23790d4afd9a05446d5045a2ee48843ad24fd4c535c80d981d8db8378209f5c"
+  },
+  "assets/motion/053.jpg": {
+    "mode": "0o644",
+    "sha256": "c25e0511155360e83cdf3629da2adcea4897a4b8f7073c05bed798399c8aa182"
+  },
+  "assets/motion/054.jpg": {
+    "mode": "0o644",
+    "sha256": "d0c1000c5e35aa4d2e5cd2230fca000636fda2e079de3d80b399e18c00da8a69"
+  },
+  "assets/motion/055.jpg": {
+    "mode": "0o644",
+    "sha256": "1dc4261d1bff2107427b603f8f3251aba8c8fb8cfb5fd9026c958cb38ec0ddad"
+  },
+  "assets/motion/056.jpg": {
+    "mode": "0o644",
+    "sha256": "db9718ef99eb56d70d885bfb6e9729c62540efa36ef308cc80f49f1c75b02521"
+  },
+  "assets/motion/057.jpg": {
+    "mode": "0o644",
+    "sha256": "c046bedd5dec4e52aad4a02023d523b93193feb80f32c267d2c73479a829838b"
+  },
+  "assets/motion/058.jpg": {
+    "mode": "0o644",
+    "sha256": "c0326b94766f5c9d46ddacaaed1a74f2b074126e6370661034b3cfcdd5ea40aa"
+  },
+  "assets/motion/059.jpg": {
+    "mode": "0o644",
+    "sha256": "169bdb4f55f774eee418f04fdc03ada69c9689d8a60b5a84053c3111e93783d3"
+  },
+  "assets/motion/060.jpg": {
+    "mode": "0o644",
+    "sha256": "57fb8d3112a7e2e4001f00a462e76a0f7f50b7e843eb9a81fb4f85953eaf6b0f"
+  },
+  "assets/motion/061.jpg": {
+    "mode": "0o644",
+    "sha256": "c9afb75aa485cc7fb9609cfc449fe3974e73ea5451585c943ae35a4b25843746"
+  },
+  "assets/motion/062.jpg": {
+    "mode": "0o644",
+    "sha256": "995955b5f78822dd9cc69754dfe116095205482c48377b3c54a88c7c740de0d1"
+  },
+  "assets/motion/063.jpg": {
+    "mode": "0o644",
+    "sha256": "91e10bba86ef0f038cc54b21d75103d10d72b1e47951de977b81b132b06b75bd"
+  },
+  "assets/motion/064.jpg": {
+    "mode": "0o644",
+    "sha256": "1966195e8939713762e406f0f060994933acfa8953d80cc4d8ddc6ac82b116a0"
+  },
+  "assets/motion/065.jpg": {
+    "mode": "0o644",
+    "sha256": "3701d1ec3d4a007569a07b60e7301437e68d199bb36f85ee0051ff5fdfab5422"
+  },
+  "assets/motion/066.jpg": {
+    "mode": "0o644",
+    "sha256": "5e940d67f677ff8f60852616d77fc61fab467ad8f57c58d360f306297d59d269"
+  },
+  "assets/motion/067.jpg": {
+    "mode": "0o644",
+    "sha256": "f53fafc8b153f73616d77bb344f24e66c47879f054c16d43d12fd542eadb6e6d"
+  },
+  "assets/motion/068.jpg": {
+    "mode": "0o644",
+    "sha256": "5343d00910f30c0ec4d53cfa285d1cd6b55c3014fb6ab394f53666ed9528f802"
+  },
+  "assets/motion/069.jpg": {
+    "mode": "0o644",
+    "sha256": "bfb1e8f930ccc8739aa15daa368116cf776571c4d32465bb6eee9dda216e1f27"
+  },
+  "assets/motion/070.jpg": {
+    "mode": "0o644",
+    "sha256": "e38df635d3f284dfc27d54249b2045687be5520cc56a3c0e8fbac429ae4607b8"
+  },
+  "assets/motion/071.jpg": {
+    "mode": "0o644",
+    "sha256": "635298c2bf47d6e1b9b50ded03eeaa929ef6687fdc74285fcf86519dbdf5a127"
+  },
+  "assets/motion/072.jpg": {
+    "mode": "0o644",
+    "sha256": "3ff4b184aa0ab83257d1d4af1f779f3b3b37a1fb841bfda04de7fe658e539a5a"
+  },
+  "assets/motion/073.jpg": {
+    "mode": "0o644",
+    "sha256": "de9c425f546c17e0ce81bdf314ee7a5ab75181a0c35546a7ab2b8d73be1330c5"
+  },
+  "assets/motion/074.jpg": {
+    "mode": "0o644",
+    "sha256": "ddede7682b4048f3617fdf1bdc21138b89d9ab7e8d60b9f548a136f86404547d"
+  },
+  "assets/motion/075.jpg": {
+    "mode": "0o644",
+    "sha256": "c658e9848769dde6c0a52f40696888f8d6bf796bf91be633da3226ee4f1b7210"
+  },
+  "assets/motion/076.jpg": {
+    "mode": "0o644",
+    "sha256": "4b9fabac9a9d4a62b6dcaebc30eb1df9718faf272ea3e5510b9de3857fa5f523"
+  },
+  "assets/motion/077.jpg": {
+    "mode": "0o644",
+    "sha256": "f83b1fc350248523345682daafccf7b9e6db693b924164f3ef1805c410a27561"
+  },
+  "assets/motion/078.jpg": {
+    "mode": "0o644",
+    "sha256": "4323fd6322a5535d7abac90ffc54f29764c3cb5874083c4bc1d0a54037d7a8bc"
+  },
+  "assets/motion/079.jpg": {
+    "mode": "0o644",
+    "sha256": "10e6a2ea33fa8003720fba34cec37c9ad64583a8212a3771c1e84705adf68569"
+  },
+  "assets/motion/080.jpg": {
+    "mode": "0o644",
+    "sha256": "6831f2edc007e8591191ff9e2ffe194100e9d376139340128be2492a8af2ac87"
+  },
+  "assets/motion/081.jpg": {
+    "mode": "0o644",
+    "sha256": "2d651d5a417b983c114794da84324b0b0af8541e96f1bcb83cae49de8f7bafb0"
+  },
+  "assets/motion/082.jpg": {
+    "mode": "0o644",
+    "sha256": "0c8d0e712bc633dcf05156a4a4608fde5f1c0ed8e7b713d8a431dbce0383a00b"
+  },
+  "assets/motion/083.jpg": {
+    "mode": "0o644",
+    "sha256": "5aecf6b2bb76f4f39f1fdd4ad7bfe9bb81bc028e020b009fa4c7c47a0d5c190c"
+  },
+  "assets/splash-icon.png": {
+    "mode": "0o644",
+    "sha256": "5f4c0a732b6325bf4071d9124d2ae67e037cb24fcc9c482ef82bea742109a3b8"
+  },
+  "eslint.config.js": {
+    "mode": "0o644",
+    "sha256": "3b0c823fd936f964905db962e66e92e24773b7085c0c82750a4d4f0b1808c41c"
+  },
+  "index.ts": {
+    "mode": "0o644",
+    "sha256": "5c157f4d44972d9c84415e1e4bda595b3abcd8cf733f8a9cd20935bec3eccc42"
+  },
+  "metro.config.js": {
+    "mode": "0o644",
+    "sha256": "4c5c2c858235f65e4a434e95f9250d25f970e1a6a1ff127d5d3cf7fb8ea4eef9"
+  },
+  "package-lock.json": {
+    "mode": "0o644",
+    "sha256": "fcef9abd908efdd0f37b7feb7da9c3f57848117e3f9c1e775b8279661a84d6fc"
+  },
+  "package.json": {
+    "mode": "0o644",
+    "sha256": "4ff2f34206b112d0ba625dd4864bbc69460d7881f21255f55e62374f39c90380"
+  },
+  "react-native.config.js": {
+    "mode": "0o644",
+    "sha256": "58d616d4e70c8a58b7779a7dff30d00a8f9ff8dae311a15842e20e7d12e365b4"
+  },
+  "src/app/_layout.tsx": {
+    "mode": "0o644",
+    "sha256": "40fd027a7fb05266df07351c91696921d922eb17eeb48f71a83bb5444af473e5"
+  },
+  "src/app/index.tsx": {
+    "mode": "0o644",
+    "sha256": "56b6c29877ddc44f18005e2ace616391bd7763e59cf5090f2ca63bcf9f96dc17"
+  },
+  "src/components/MonitorView.tsx": {
+    "mode": "0o644",
+    "sha256": "909d87a06cb7b6ec9ea4eafc74199c137514e95a50d63f6d9e40a24c00284217"
+  },
+  "src/components/WalletDashboard.android.tsx": {
+    "mode": "0o644",
+    "sha256": "27c14b8a29d3589474c7c08da94b6b0fe797f1906d78eb817b9baad412c16572"
+  },
+  "src/components/WalletDashboard.tsx": {
+    "mode": "0o644",
+    "sha256": "7e138042afef5a2b6f0c8f13059ae1a39362c484f63203d28b581e51051c1e36"
+  },
+  "src/monitor/archiveRpc.ts": {
+    "mode": "0o644",
+    "sha256": "a1e1a30f32360b2b2ac2e978d34b2eba9b2bc5b69e395cd8ba12b66b5d13c547"
+  },
+  "src/monitor/archiveSource.ts": {
+    "mode": "0o644",
+    "sha256": "306e97570389b26b67b34116d668bb51cff57828433c8db1ce0c7f8b27642aa4"
+  },
+  "src/monitor/connection.ts": {
+    "mode": "0o644",
+    "sha256": "35f2939451e58c9e9c71624b44ebab5ba8c4c7f051d521fd38839297c3105ca2"
+  },
+  "src/monitor/fixtures.ts": {
+    "mode": "0o644",
+    "sha256": "bfec079d58f95c4067266c8d0178ecd47b07801e60c34e3f55c88b20b62e4ea4"
+  },
+  "src/monitor/foreground.ts": {
+    "mode": "0o644",
+    "sha256": "aadcb5d2b000bfee07a8af87c2c3956efd071d0909c28e424baa17ecb832e2c3"
+  },
+  "src/monitor/frames.ts": {
+    "mode": "0o644",
+    "sha256": "03531cfe9e0fe03300a1a4e3298ddd08d2a9d1249f249ee971ca72b3ae9e22e0"
+  },
+  "src/monitor/i18n.ts": {
+    "mode": "0o644",
+    "sha256": "87686a108384083ab5ee2a0f68e4f3e98f2c43fb24ecf4cab8147616d4764185"
+  },
+  "src/monitor/locales/en.json": {
+    "mode": "0o644",
+    "sha256": "663eb35fc8ba3f046f836024e33df1da6daf8d27b4059e1cd66a90e195e506ea"
+  },
+  "src/monitor/locales/es.json": {
+    "mode": "0o644",
+    "sha256": "4aadfa887317370c2d197e6d6dd4e6a8b9d9ada98f4e08b05117ede88993b15f"
+  },
+  "src/monitor/mockDevice.js": {
+    "mode": "0o644",
+    "sha256": "5d824d2417348bb671b4c12078b91d0fb60711ea714521ad4f799eb49a6a1f6b"
+  },
+  "src/monitor/model.ts": {
+    "mode": "0o644",
+    "sha256": "1a1bd12b6559dfefe4040c4c4cd06df9c48070f9e31cc90a8f373de8110d966b"
+  },
+  "src/monitor/seekerReader.ts": {
+    "mode": "0o644",
+    "sha256": "a025d3e5700da19e3c14366727580ee2fe7a9ab6c013516d091c6905259534f5"
+  },
+  "src/monitor/session.ts": {
+    "mode": "0o644",
+    "sha256": "5c1752d63a0587bc0ee1e6c6bd9f47179ca39d5f34fc9559ad072fe0d5eb3daf"
+  },
+  "src/monitor/viewModel.ts": {
+    "mode": "0o644",
+    "sha256": "05df3d624380ee4164db5e443111484a16a50c6d5a29e2153574267f416530ed"
+  },
+  "src/services/positions.ts": {
+    "mode": "0o644",
+    "sha256": "3a8fb20a1a602e2df6376b4fa1d32c1a9c0723f6e7f75563fe31c2612fd73f36"
+  },
+  "src/services/wallet.ts": {
+    "mode": "0o644",
+    "sha256": "c09d640d37e88209df3f52278b0619371c8e406d9292ee1c9a0ee239f8ef5912"
+  },
+  "src/services/wallet.web.ts": {
+    "mode": "0o644",
+    "sha256": "1d45a6a5190499f15a0c559a3d87f6b83ce5583289da8e83d35072b5848b96d0"
+  },
+  "tools/mwa-device/AlchemyPilot.tsx": {
+    "mode": "0o644",
+    "sha256": "4cd1b58db0087294b2d5504ce2af033ea2a130aca6670283b7b1a62ca5930288"
+  },
+  "tools/mwa-device/Foreground.tsx": {
+    "mode": "0o644",
+    "sha256": "3c9cbe42fd9367ec83f137b97dbf4bc1dad280f963d041ea7c5b93b07cb3ec7c"
+  },
+  "tools/mwa-device/MockHandoff.tsx": {
+    "mode": "0o644",
+    "sha256": "0e88bb01f2795514e62c23656a71a667fe614d858a6b355ad905b17976601505"
+  },
+  "tools/mwa-device/OfficialHandoff.tsx": {
+    "mode": "0o644",
+    "sha256": "61eb131358b969c445f2006386bce97befde06a5c12e1ea9d2fff4e0d0b3f39a"
+  },
+  "tools/mwa-device/adapter.js": {
+    "mode": "0o644",
+    "sha256": "308080daba664a728c2ad98ab02aa2081d09f937417ecb1fc8b212eaae86fbb7"
+  },
+  "tools/mwa-device/alchemy-bridge/android/build.gradle": {
+    "mode": "0o644",
+    "sha256": "f75f80ff18755ba79fe606b0f3fdb64f0dbc67ea2cb273107860215f4099d8aa"
+  },
+  "tools/mwa-device/alchemy-bridge/android/src/main/AndroidManifest.xml": {
+    "mode": "0o644",
+    "sha256": "3bcab4f83cc2bb23890bc63183a3eb5b9ab42d869a03453d231039bfad5ac07c"
+  },
+  "tools/mwa-device/alchemy-bridge/android/src/main/java/app/clmmbands/alchemy/AlchemyPilotModule.java": {
+    "mode": "0o644",
+    "sha256": "f7afdca77fd698a2dcc88bb55012169bcfda18d5310fdb891450d0456811cab2"
+  },
+  "tools/mwa-device/alchemy-bridge/android/src/main/java/app/clmmbands/alchemy/AlchemyPilotPackage.java": {
+    "mode": "0o644",
+    "sha256": "3d4c4e0cc83716d02bfac10a5534f05b9df434935bc026203390b5fe1bbbfabc"
+  },
+  "tools/mwa-device/alchemy-bridge/android/src/main/java/app/clmmbands/alchemy/PilotHttp.java": {
+    "mode": "0o644",
+    "sha256": "490834fc18d21dcbaa24b0ad0481af3010536bc71189147a2abbd14e3ad91bc3"
+  },
+  "tools/mwa-device/alchemy-bridge/android/src/main/java/app/clmmbands/alchemy/PilotSessionToken.java": {
+    "mode": "0o644",
+    "sha256": "0061d94684443e5a1f4a6b1dd322171884eb9d7b071add11ee736238ca81e0d3"
+  },
+  "tools/mwa-device/alchemy-bridge/android/src/main/java/app/clmmbands/alchemy/PilotWalletModule.java": {
+    "mode": "0o644",
+    "sha256": "17501f25febc6f23eccda28401478181d986570f0d82807b0ef804fdeff13f94"
+  },
+  "tools/mwa-device/alchemy-bridge/android/src/main/res/xml/clmm_pilot_network_security.xml": {
+    "mode": "0o644",
+    "sha256": "af7d9cc39d11bc61810af07416a78e847ee4c402e0bd0636e76ddf198b316e46"
+  },
+  "tools/mwa-device/alchemy-bridge/package.json": {
+    "mode": "0o644",
+    "sha256": "57bfc9d55f3fb9bd09bdb3736dd350154bdfe583dca29d59887b96697e209eb2"
+  },
+  "tools/mwa-device/alchemyTransport.ts": {
+    "mode": "0o644",
+    "sha256": "af6a19130906ae94ca6b2f6b65fa089de5771a95fce1b7b4ac5fba94aa5bd938"
+  },
+  "tools/mwa-device/mock-bridge/android/build.gradle": {
+    "mode": "0o644",
+    "sha256": "6fa435e2e18c8894b9cdd0db7a0fb37f2e8aaf2fdc1fb5f6637f8a90bd3fdbaa"
+  },
+  "tools/mwa-device/mock-bridge/android/src/main/AndroidManifest.xml": {
+    "mode": "0o644",
+    "sha256": "a24ad1b97dee3eb6c574ca54c6987234a514d515460f3246bcda3aaa2b0d93c7"
+  },
+  "tools/mwa-device/mock-bridge/android/src/main/java/app/clmmbands/mock/MockSession.java": {
+    "mode": "0o644",
+    "sha256": "f273ae5a7c5ba678fb106f67e0bc8c6c17c1f655e4e95fcb9eb388eb9f9e21b7"
+  },
+  "tools/mwa-device/mock-bridge/android/src/main/java/app/clmmbands/mock/MockWalletActivity.java": {
+    "mode": "0o644",
+    "sha256": "4abe569d706f8a2d070feac489547345fb6f70d6afc7a2d4721fb9c57f359f39"
+  },
+  "tools/mwa-device/mock-bridge/android/src/main/java/app/clmmbands/mock/MockWalletModule.java": {
+    "mode": "0o644",
+    "sha256": "0e00278d0c09fe02a4c591d2a15e4550c43370089cc48c1f349980f51d1298ef"
+  },
+  "tools/mwa-device/mock-bridge/android/src/main/java/app/clmmbands/mock/MockWalletPackage.java": {
+    "mode": "0o644",
+    "sha256": "a8d03da4c216815c54d53f84514d8609b1c0d6cc972b737a027567fee0e5fd7b"
+  },
+  "tools/mwa-device/mock-bridge/package.json": {
+    "mode": "0o644",
+    "sha256": "ff30c4ea78a31b7f1faad410a6a1a241a793ffcd664e3a59fdd791c640a5d4fb"
+  },
+  "tools/mwa-device/mock-tests/MockSessionTest.java": {
+    "mode": "0o644",
+    "sha256": "127937349c0020cb520c24f6dda1fc9f4137b8b7ca366c228e072c3dfbd0f5b9"
+  },
+  "tools/mwa-device/mock-tests/sdk-harness.cjs": {
+    "mode": "0o644",
+    "sha256": "043131df23e59f1db1116a555a8be9af15d40ef300d9a78f1f6b94b5b5b1f235"
+  },
+  "tools/mwa-device/mockSession.ts": {
+    "mode": "0o644",
+    "sha256": "3a4128f88e74503a205585ddc6676a5a284cc74767f536c43f0e93702e8fbcef"
+  },
+  "tools/mwa-device/official-bridge/android/build.gradle": {
+    "mode": "0o644",
+    "sha256": "b2a9375716dcad9be40200c7e2d1bead9f4e5748dd94883967d8b7b1174347d9"
+  },
+  "tools/mwa-device/official-bridge/android/src/main/AndroidManifest.xml": {
+    "mode": "0o644",
+    "sha256": "d726c72533020d6fd6754106eb42f3497e99549ebcb1bf49b9066e2f353d71a1"
+  },
+  "tools/mwa-device/official-bridge/android/src/main/java/app/clmmbands/official/OfficialMockPackage.java": {
+    "mode": "0o644",
+    "sha256": "c1cac9f4f47fde2b166b63d80f97770ed5cdfbf1c0af7fca03d7c3dd75eacb04"
+  },
+  "tools/mwa-device/official-bridge/android/src/main/java/app/clmmbands/official/OfficialWalletModule.java": {
+    "mode": "0o644",
+    "sha256": "6019bac5655b3c79bb0515502f483e5f4a9042b03598d88e6dffbd2b59a6bc7d"
+  },
+  "tools/mwa-device/official-bridge/package.json": {
+    "mode": "0o644",
+    "sha256": "476aca300bd8d32cbebf71d097804ee138f2e668a0613098cf9228223d224d80"
+  },
+  "tools/mwa-device/officialSession.ts": {
+    "mode": "0o644",
+    "sha256": "f87e277fc0e1f471944238cf8e6a0558e9002db4e6d12b24f8b25d03a6e003fd"
+  },
+  "tools/mwa-device/package-lock.json": {
+    "mode": "0o644",
+    "sha256": "5b46d4acb1fa73fa261800b0b352fe2650e63c8121de5172606dd00c03de4ee2"
+  },
+  "tools/mwa-device/package.json": {
+    "mode": "0o644",
+    "sha256": "1438dcdaac3dc87d3c0de8af6bb215a717208fbd44cbc2de1ec34be08066f44d"
+  },
+  "tools/mwa-device/pilotDigest.ts": {
+    "mode": "0o644",
+    "sha256": "d060758fec166b2c5eb4d418db60efd3da5dcada0b6dde11b0bda9fe00104ea8"
+  },
+  "tools/mwa-device/sdk.test.cjs": {
+    "mode": "0o644",
+    "sha256": "59dd679a4017a74f26a35bad01f3a73e75d2f20191f22c435320529edf71c750"
+  },
+  "tools/offline/AndroidManifest.xml": {
+    "mode": "0o644",
+    "sha256": "ce79e2c2fec8f2aec9dd7b066a3412cf1f822e5afdd31a6df9f98204c5141ee7"
+  },
+  "tools/offline/MonitorActivity.java": {
+    "mode": "0o644",
+    "sha256": "8e937fc25aebbccd2eadbd32d9898f67ad01051e0e0343c1020e5f11b07d7ef6"
+  },
+  "tools/offline/alchemyEmulatorFixture.cjs": {
+    "mode": "0o644",
+    "sha256": "d1dd55c1d26d5cbe8f7c8dafaddec5b5090bd6beff9370c46c7d2cdc84f8ab50"
+  },
+  "tools/offline/alchemyFixture.cjs": {
+    "mode": "0o644",
+    "sha256": "50e74826a1cfebab33e91d85713500c22f6c0720f651786f228cb7c80999c42f"
+  },
+  "tools/offline/alchemyPilot.test.cjs": {
+    "mode": "0o644",
+    "sha256": "7efd400dca7c7cec350d763e9bbe866b6159da016cdad993ed5084d588acdd2f"
+  },
+  "tools/offline/build.py": {
+    "mode": "0o644",
+    "sha256": "019b12625fdb7b401495a171f9ff26a20b6708df97191b0433f512b42344ee1c"
+  },
+  "tools/offline/check-monitor-export.cjs": {
+    "mode": "0o644",
+    "sha256": "5116bb96ae0fd4bad4700579088a64e2f669b78d18da06d5a2ae68594fbb12f4"
+  },
+  "tools/offline/cooldown.test.cjs": {
+    "mode": "0o644",
+    "sha256": "fa309b89e6ecff7660e57e02d5408f50b88feee69183cdb255e72b12d658fd7b"
+  },
+  "tools/offline/foreground.test.cjs": {
+    "mode": "0o644",
+    "sha256": "7e73f525142ef0832f6cb8c8bb5be35cf364407bd9aaec856930c03a37c23296"
+  },
+  "tools/offline/frontend.test.cjs": {
+    "mode": "0o644",
+    "sha256": "28458fee66eada22fa95c9caf270cd3e6d15a76303d2cf6bf76f0c4da5ca8663"
+  },
+  "tools/offline/localization.test.cjs": {
+    "mode": "0o644",
+    "sha256": "a811f1c13e04c3f5210199d1a3f3e5d749d42a2f5093c63d6057406be3332e11"
+  },
+  "tools/offline/mockHandoff.test.cjs": {
+    "mode": "0o644",
+    "sha256": "12a1e8671bc716b4dc75c673906817d5fd7260a26f4b66bafa386116bb6e6363"
+  },
+  "tools/offline/monitor.test.cjs": {
+    "mode": "0o644",
+    "sha256": "811cebc18bdc92e92bcf11d323867582587cd238eaf24d275008edf233205d14"
+  },
+  "tools/offline/mwa.test.cjs": {
+    "mode": "0o644",
+    "sha256": "62f776d9866a55fc32c448794a3414559ea1d1ab225f5963fc767affd3ae932c"
+  },
+  "tools/offline/officialHandoff.test.cjs": {
+    "mode": "0o644",
+    "sha256": "efb1e75c50e4e5622e560544226b680c14c5ef6e8a7c9eade378bc4f9e94f8cc"
+  },
+  "tools/offline/res/values-es/strings.xml": {
+    "mode": "0o644",
+    "sha256": "0863e6054e902b3039adae912eaba96ff0b1cda4b3b3ced354c7c5cf216f45c0"
+  },
+  "tools/offline/res/values/strings.xml": {
+    "mode": "0o644",
+    "sha256": "e80ba7b3ef32bc70190f1ffe2d135a291938c50774049ad885d0bc4b919f5ac1"
+  },
+  "tools/offline/seekerReader.test.cjs": {
+    "mode": "0o644",
+    "sha256": "06048536ac753e388f0afe7486ed589f5c8c8d18ca77607da93f11d9d8d18c58"
+  },
+  "tsconfig.json": {
+    "mode": "0o644",
+    "sha256": "712583ff9cdb4b4e4f9b000a4a56d68db8dc1921cbfbc36d490a3a9f2be3dd72"
+  }
+}

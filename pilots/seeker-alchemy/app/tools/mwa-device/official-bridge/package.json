@@ -1,0 +1,6 @@
+{
+  "name": "clmm-official-wallet",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Disposable Android test bridge for the official MWA mock wallet"
+}

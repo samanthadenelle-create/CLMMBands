@@ -1,0 +1,11 @@
+✔ public sample acquisition: disposable child crash before COMMIT rolls back; after COMMIT persists both records (187.758125ms)
+✔ consumed nonce survives actual rolling-window expiry and reopened database (10128.03225ms)
+✔ six pending reservations survive child crash and rolling window; old pending freezes budget (71.435333ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 10484.405

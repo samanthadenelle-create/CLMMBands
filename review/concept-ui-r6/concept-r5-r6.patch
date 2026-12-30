@@ -1,0 +1,293 @@
+--- a/src/ui/app.py
++++ b/src/ui/app.py
+@@ -264,15 +264,15 @@
+             self._motion_enabled=False
+ 
+     def _build_capital_panel(self) -> None:
+-        self.capital_panel = ctk.CTkFrame(self.overview_tab, fg_color=CARD_BG, corner_radius=8)
+-        self.capital_panel.pack(fill="x", padx=4, pady=0)
++        self.capital_panel = ctk.CTkFrame(self._overview_lower, fg_color=CARD_BG, corner_radius=8)
++        self.capital_panel.grid(row=0,column=0,sticky="nsew",padx=(0,2))
+ 
+         head = ctk.CTkFrame(self.capital_panel, fg_color="transparent")
+         head.pack(fill="x", padx=8, pady=0)
+         ctk.CTkLabel(
+             head,
+-            text="Wallet capital",
+-            font=ctk.CTkFont(size=18, weight="bold"), height=22, text_color="#FFFFFF",
++            text="Wallet",
++            font=ctk.CTkFont(size=18, weight="bold"), height=20, text_color="#FFFFFF",
+         ).pack(side="left")
+ 
+         head_actions = ctk.CTkFrame(head, fg_color="transparent")
+@@ -316,23 +316,22 @@
+             height=16, text_color=MUTED,
+             justify="left",
+             anchor="w",
+-            wraplength=950,
++            wraplength=450,
+         )
+         self.capital_hint_label.pack(side="bottom", fill="x", padx=10, pady=0)
+ 
+         columns = ctk.CTkFrame(self.capital_panel, fg_color="transparent")
+         columns.pack(fill="x", padx=8, pady=0)
+-        columns.grid_columnconfigure(0, weight=1, uniform="cap_col")
+-        columns.grid_columnconfigure(1, weight=1, uniform="cap_col")
++        columns.grid_columnconfigure(0, weight=1)
+ 
+         self.capital_hot_col = ctk.CTkFrame(
+             columns, fg_color=SECTION_BG, corner_radius=12, border_width=1, border_color=SECTION_BORDER
+         )
+-        self.capital_hot_col.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
++        self.capital_hot_col.grid(row=1, column=0, sticky="nsew")
+         self.capital_main_col = ctk.CTkFrame(
+             columns, fg_color=SECTION_BG, corner_radius=12, border_width=1, border_color=SECTION_BORDER
+         )
+-        self.capital_main_col.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
++        self.capital_main_col.grid(row=0, column=0, sticky="nsew")
+ 
+         self._capital_metric_labels: dict[str, ctk.CTkLabel] = {}
+         self._build_capital_column(
+@@ -343,7 +342,7 @@
+                 ("hot_sol", "SOL"),
+                 ("hot_usdc", "USDC"),
+                 ("hot_skr", "SKR"),
+-                ("hot_lp", "Watch LP"),
++                ("hot_lp", "LP"),
+                 ("hot_idle", "Idle"),
+                 ("hot_util", "Use"),
+             ),
+@@ -372,9 +371,9 @@
+     ) -> None:
+         ctk.CTkLabel(
+             parent,
+-            text=title,
++            text=title.replace(" wallet • reported"," · rpt."),
+             font=ctk.CTkFont(size=15, weight="bold"), height=20, text_color="#FFFFFF",
+-        ).pack(anchor="w", padx=8, pady=(1, 0))
++        ).pack(anchor="w", padx=5, pady=0)
+         grid = ctk.CTkFrame(parent, fg_color="transparent")
+         grid.pack(fill="x", padx=4, pady=(0, 1))
+         visible_index = 0
+@@ -387,11 +386,11 @@
+                 grid.grid_columnconfigure(visible_index % cells, weight=1, uniform="capital_metric")
+                 visible_index += 1
+             ctk.CTkLabel(cell, text=label, text_color=MUTED,
+-                         font=ctk.CTkFont(size=16), height=19).pack(side="top" if prefix=="hot" else "left", padx=3)
++                         font=ctk.CTkFont(size=16), height=19).pack(side="left", padx=3)
+             value_label = ctk.CTkLabel(cell, text="—", font=ctk.CTkFont(size=18, weight="bold"),
+-                                       text_color="#FFFFFF", height=20, wraplength=125,
++                                       text_color="#FFFFFF", height=20, wraplength=118,
+                                        justify="right", anchor="e")
+-            value_label.pack(side="top" if prefix=="hot" else "right", padx=3)
++            value_label.pack(side="right", padx=3)
+             self._capital_metric_labels[key] = value_label
+ 
+         if prefix == "hot":
+@@ -625,7 +624,7 @@
+         ctk.CTkLabel(
+             head,
+             text="Orca LP positions",
+-            font=ctk.CTkFont(size=18, weight="bold"), height=22, text_color="#FFFFFF",
++            font=ctk.CTkFont(size=18, weight="bold"), height=20, text_color="#FFFFFF",
+         ).pack(side="left")
+         self.hot_positions_oob_badge = ctk.CTkLabel(
+             head,
+@@ -777,7 +776,7 @@
+             card,
+             text=(f"${value_usd:,.2f}" if value_usd is not None else "Value —")+"  |  "+(f"Fees ${fees_usd:,.2f}" if fees_usd is not None else "Fees —") if getattr(self,"_overview_band_quality","")=="reported" else "Value / fees not verified",
+             font=ctk.CTkFont(size=21, weight="bold"),
+-            text_color="#FFFFFF", height=25, wraplength=290,
++            text_color="#FFFFFF", height=23, wraplength=290,
+         ).pack(anchor="w", padx=9, pady=(0, 1))
+ 
+         # Display-only relative position, per row. No exact ticks, common
+@@ -827,12 +826,12 @@
+         canvas.create_polygon(xx,1,xx+5,7,xx,13,xx-5,7,fill="#FFE2A8",outline="#081E29",tags="marker")
+ 
+     def _build_capital_graph(self):
+-        panel=ctk.CTkFrame(self.overview_tab,fg_color=CARD_BG,corner_radius=6,border_width=1,border_color=SECTION_BORDER)
+-        panel.pack(fill="x",padx=4,pady=1)
++        panel=ctk.CTkFrame(self.hot_positions_panel,fg_color=SECTION_BG,corner_radius=4)
++        panel.pack(fill="x",padx=6,pady=0)
+         self.capital_graph_label=ctk.CTkLabel(panel,text="Capital mix • returned rows",font=ctk.CTkFont(size=16,weight="bold"),anchor="w",height=21)
+         self.capital_graph_label.pack(side="left",padx=6)
+         self.capital_graph=tk.Canvas(panel,width=400,height=25,background=CARD_BG,highlightthickness=0,takefocus=0)
+-        self.capital_graph.pack(side="left",fill="x",expand=True,padx=4,pady=2)
++        self.capital_graph.pack(side="left",fill="x",expand=True,padx=4,pady=0)
+         self.capital_graph_state=None
+         self.capital_graph.bind("<Configure>",lambda _e:self._draw_capital_graph(),add="+")
+         self._draw_capital_graph()
+@@ -997,10 +996,10 @@
+         self._overview_matrix_band.pack(fill="x",padx=4)
+         self._overview_matrix_band.bind("<Configure>",lambda _e:self._draw_gutters(),add="+")
+         self._build_hot_positions_panel()
+-        self.report_context=ctk.CTkLabel(self.overview_tab,text="Reports only · owner coverage and exact ticks not verified.",
++        self.report_context=ctk.CTkLabel(self.overview_tab,text="Coverage, exact ticks and field data unverified.",
+             font=ctk.CTkFont(size=17),text_color="#E8F6F0",fg_color=SECTION_BG,corner_radius=6,
+-            justify="left",anchor="w",wraplength=950,height=25)
+-        self.report_context.pack(fill="x",padx=4,pady=(2,2))
++            justify="left",anchor="w",wraplength=950,height=23)
++        self.report_context.pack(fill="x",padx=4,pady=0)
+ 
+         self._build_capital_graph()
+         self._update_capital_graph(self._hot_positions_cache)
+@@ -1016,9 +1015,13 @@
+             anchor="w", wraplength=895, justify="left", height=22,
+         )
+         self.overview_cost_label.pack(fill="x",padx=8,pady=(0,1))
++        self._overview_lower=ctk.CTkFrame(self.overview_tab,fg_color="transparent")
++        self._overview_lower.pack(fill="x",padx=4)
++        self._overview_lower.grid_columnconfigure(0,weight=1,uniform="lower")
++        self._overview_lower.grid_columnconfigure(1,weight=1,uniform="lower")
+         self._build_overview_activity()
+         self._build_capital_panel()
+-        self.overview_errors = ctk.CTkTextbox(self.overview_tab, height=24, wrap="word", font=ctk.CTkFont(size=14))
++        self.overview_errors = ctk.CTkTextbox(self.overview_tab, height=18, wrap="word", font=ctk.CTkFont(size=14))
+         self.overview_errors.pack(fill="x", padx=4, pady=(0, 2))
+         self.overview_errors.insert("1.0", "Refresh to load position data and warnings.")
+         self.overview_errors.configure(state="disabled")
+@@ -1029,20 +1032,20 @@
+         if quality!="reported":
+             text="Incomplete or stale position reports; see warnings."
+         else:
+-            text="Reported only: coverage, exact ticks and field validity unverified."
+-        self.report_context.configure(text=text+" Zero/defaults unknown; APR may be fallback. Diamond: rounded row price; LP share is not time.")
++            text="Coverage/ticks/fields unverified."
++        self.report_context.configure(text=text+" APR fallback; zero unknown. ◇ Rounded quote; not time.")
+     
+     def _build_overview_activity(self) -> None:
+-        panel = ctk.CTkFrame(self.overview_tab, fg_color=CARD_BG, corner_radius=6)
+-        panel.pack(fill="x", padx=4, pady=(0, 1))
++        panel = ctk.CTkFrame(self._overview_lower, fg_color=CARD_BG, corner_radius=6)
++        panel.grid(row=0,column=1,sticky="nsew",padx=(2,0))
+         self.overview_activity_labels: dict[str, ctk.CTkLabel] = {}
+         self.overview_activity_details: dict[str, ctk.CTkLabel] = {}
+         self.overview_activity_titles: dict[str, str] = {}
+-        for column in range(3):
++        for column in range(2):
+             panel.grid_columnconfigure(column, weight=1, uniform="activity")
+         for index, (key, title, text) in enumerate((
+             ("pool", "Pool", "Not refreshed"),
+-            ("range_time", "Time in range", "Not tracked"),
++            ("range_time", "Elapsed", "Not tracked"),
+             ("freshness", "Data", "Not refreshed"),
+             ("metrics", "Model", "Not refreshed"),
+             ("swap", "Swap", "Not requested"),
+@@ -1050,15 +1053,15 @@
+ 
+         )):
+             cell = ctk.CTkFrame(panel, fg_color=SECTION_BG, corner_radius=4)
+-            cell.grid(row=index // 3, column=index % 3, sticky="nsew", padx=3, pady=1)
++            cell.grid(row=index // 2, column=index % 2, sticky="nsew", padx=2, pady=0)
+             value = ctk.CTkLabel(cell, text=f"{title}: {text}", text_color="#FFFFFF", height=20,
+                                 font=ctk.CTkFont(size=17, weight="bold"), anchor="w", justify="left",
+-                                wraplength=300)
++                                wraplength=225)
+             value.pack(fill="x", padx=5, pady=0)
+             self.overview_activity_labels[key] = value
+             self.overview_activity_titles[key] = title
+             details = ctk.CTkLabel(cell, text="—", text_color=MUTED, height=17,
+-                         font=ctk.CTkFont(size=16), anchor="w", justify="left", wraplength=300)
++                         font=ctk.CTkFont(size=16), anchor="w", justify="left", wraplength=225)
+             details.pack(fill="x", padx=5, pady=0)
+             self.overview_activity_details[key] = details
+ 
+@@ -1083,14 +1086,14 @@
+ 
+     def _make_card(self, parent: ctk.CTkFrame, title: str, value: str) -> Any:
+         frame = ctk.CTkFrame(parent, fg_color=CARD_BG, corner_radius=6, border_width=1, border_color=SECTION_BORDER)
+-        title_label = ctk.CTkLabel(frame, text=title, text_color=MUTED, font=ctk.CTkFont(size=16), height=21)
+-        title_label.pack(anchor="w", padx=8, pady=(2, 0))
++        title_label = ctk.CTkLabel(frame, text=title, text_color=MUTED, font=ctk.CTkFont(size=16), height=19)
++        title_label.pack(anchor="w", padx=8, pady=(1, 0))
+         value_label = ctk.CTkLabel(
+             frame,
+             text=value,
+-            font=ctk.CTkFont(size=28, weight="bold"), height=33, text_color="#FFFFFF",
++            font=ctk.CTkFont(size=28, weight="bold"), height=30, text_color="#FFFFFF",
+         )
+-        value_label.pack(anchor="w", padx=8, pady=(0, 2))
++        value_label.pack(anchor="w", padx=8, pady=(0, 1))
+         frame.value_label = value_label
+         return frame
+ 
+@@ -2419,7 +2422,7 @@
+         reported=bool(summary.fetched_at) and not summary.errors
+         self._overview_band_quality="reported" if reported else "partial" if position_count else "unavailable"
+         self._set_overview_activity("freshness","Reported snapshot" if reported else "Incomplete",summary.fetched_at or "Timestamp unavailable")
+-        self._set_overview_activity("range_time","Not tracked","Snapshot only; not elapsed time")
++        self._set_overview_activity("range_time","Not tracked","No elapsed history")
+         for key,field,prefix,suffix in (("total_value","total_value_usd","$",""),("total_fees","total_fees_usd","$",""),("avg_apr_24h","average_apr_24h","","%"),("avg_apr","average_apr","","%"),("in_range","in_range_pct","","%")):
+             n=self._display_reported_number(getattr(summary,field,None)) if reported and position_count else None
+             # Value-weighted snapshot of returned Orca rows only, not the
+@@ -2529,7 +2532,7 @@
+         )
+ 
+         self._set_overview_activity("metrics",
+-            f"Model net ${net:,.2f}" if report_ready else "Model unavailable",
++            f"Model net ${net:,.2f}" if report_ready else "Unavailable",
+             f"Fees+known rewards ${total_fees:,.2f} | Cost est. ${estimated_costs:,.2f}" if report_ready else "Owner coverage unverified")
+         pairs = [
+             f"{row.get('pair', 'SOL/USDC')} ({str(row.get('address', ''))[:6]}...)"
+@@ -2745,8 +2748,8 @@
+             sections.append(("═══ RISKS ═══", report.risks if "skr" not in str(report.risks).lower() else "Mixed legacy-risk text hidden."))
+             body = "\n\n".join(f"{title}\n{content}" for title, content in sections)
+             self.advisor_text.insert("1.0", body)
+-            self._set_overview_activity("advisor", "AI report ready" if report.used_llm else "Rules-based report ready",
+-                "CLMM/routing sections only")
++            self._set_overview_activity("advisor", "AI report ready" if report.used_llm else "Rules ready",
++                "CLMM / routing only")
+             llm_note = " + AI" if report.used_llm else " (rules-based; add API key for AI narrative)"
+             self.advisor_status_label.configure(
+                 text=f"Updated {report.generated_at}{llm_note}",
+--- a/tests/mock_dashboard_preview.py
++++ b/tests/mock_dashboard_preview.py
+@@ -160,8 +160,8 @@
+             assert "Not tracked" in preview.overview_activity_labels["range_time"].cget("text")
+             assert "Reported snapshot" in preview.overview_activity_labels["freshness"].cget("text")
+             assert "SKR Strategy" not in preview.tabs._tab_dict
+-            assert "Model unavailable" in preview.overview_activity_labels["metrics"].cget("text")
+-            assert "Rules-based report ready" in preview.overview_activity_labels["advisor"].cget("text")
++            assert "Model: Unavailable" in preview.overview_activity_labels["metrics"].cget("text")
++            assert "Rules ready" in preview.overview_activity_labels["advisor"].cget("text")
+             assert "TVL" in preview.overview_activity_labels["pool"].cget("text")
+             assert "elapsed" in preview.overview_activity_details["range_time"].cget("text")
+             assert "quotes" in preview.overview_activity_details["swap"].cget("text")
+@@ -207,6 +207,9 @@
+                     assert preview.overview_tab.winfo_width() == canvas.winfo_width(), (viewport, count, "stale native canvas width")
+                     assert content.winfo_width() >= content.winfo_reqwidth(), (viewport, count, "horizontal overflow")
+                     assert preview.capital_panel.winfo_width() >= preview.capital_panel.winfo_reqwidth()
++                    assert preview._overview_lower.winfo_width()>=preview._overview_lower.winfo_reqwidth()
++                    if count<=3 and viewport in ("1024x620","1024x664"):
++                        assert preview._overview_lower.winfo_y()+preview._overview_lower.winfo_height()<=canvas.winfo_height()
+                     assert preview.overview_cost_label.winfo_height() >= preview.overview_cost_label.winfo_reqheight()
+                     assert preview.overview_errors.winfo_height() >= preview.overview_errors.winfo_reqheight()
+                     visible_end = preview.hot_positions_panel.winfo_y() + preview.hot_positions_panel.winfo_height()
+@@ -225,7 +228,7 @@
+                         assert preview.automation_overview.winfo_y()+preview.automation_overview.winfo_height()<=canvas.winfo_height(),(viewport,count,"safety clipped")
+                         assert preview.overview_cost_label.winfo_y()+preview.overview_cost_label.winfo_height()<=canvas.winfo_height(),(viewport,count,"ledger clipped")
+                     full_height = canvas.bbox("all")[3]
+-                    if count <= 3 and viewport == "1220x760":
++                    if count <= 3 and viewport in ("1220x760","1024x664","1024x620"):
+                         assert full_height <= canvas.winfo_height(), (viewport, count, "unexpected overall scrolling")
+                     print(f"{viewport}; {count} bands; client canvas={canvas.winfo_width()}x{canvas.winfo_height()} page={full_height}px; positions end={visible_end}px; full page scroll={'yes' if canvas.winfo_height() < full_height else 'no'}")
+                 for name in ("Orca LP","Bands","Metrics & Fees","AI Advisor","Settings"):
+@@ -299,7 +302,7 @@
+             preview._update_overview(empty)
+             preview._update_metrics_tab(empty)
+             assert preview.hot_positions_out_label.cget("text") == "No positions returned"
+-            assert "Model unavailable" in preview.overview_activity_labels["metrics"].cget("text")
++            assert "Model: Unavailable" in preview.overview_activity_labels["metrics"].cget("text")
+             failed = PortfolioSummary(wallet="MOCK", fetched_at="MOCK fixture time",
+                 errors=["RPC balance fetch failed: HTTP 403 (synthetic)"])
+             preview.portfolio = failed
+@@ -307,7 +310,7 @@
+             preview._update_metrics_tab(failed)
+             assert preview.hot_positions_total_label.cget("text") == "Value —"
+             assert preview.card_labels["total_value"].cget("text") == "—"
+-            assert "Model unavailable" in preview.overview_activity_labels["metrics"].cget("text")
++            assert "Model: Unavailable" in preview.overview_activity_labels["metrics"].cget("text")
+             assert "Model unavailable" in preview.fees_summary_label.cget("text")
+             failed.orca_positions = positions[:1]
+             preview._update_overview(failed)

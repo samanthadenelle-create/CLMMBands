@@ -1,0 +1,9 @@
+{
+  "name": "clmmbands-mwa-device-test",
+  "private": true,
+  "dependencies": {
+    "@solana-mobile/mobile-wallet-adapter-protocol": "3.0.3",
+    "@solana-mobile/mobile-wallet-adapter-protocol-kit": "3.0.3",
+    "@solana/kit": "8.6.0"
+  }
+}

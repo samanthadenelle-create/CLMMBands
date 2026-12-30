@@ -1,0 +1,8 @@
+test_orca_failure_then_portfolio_own_response (__main__.TestNative.test_orca_failure_then_portfolio_own_response) ... ok
+test_portfolio_failure_then_orca_own_response (__main__.TestNative.test_portfolio_failure_then_orca_own_response) ... ok
+test_weighting_and_conflict (__main__.TestNative.test_weighting_and_conflict) ... ok
+
+----------------------------------------------------------------------
+Ran 3 tests in 1.898s
+
+OK

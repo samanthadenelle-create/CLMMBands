@@ -1,0 +1,14 @@
+gradle.beforeProject { project ->
+    project.pluginManager.withPlugin("com.android.application") {
+        project.androidComponents.finalizeDsl { dsl ->
+            dsl.buildTypes.each { it.signingConfig = null }
+            if (dsl.defaultConfig.signingConfig != null) throw new GradleException("Unexpected default signing")
+            if (dsl.productFlavors.any { it.signingConfig != null } || dsl.buildTypes.any { it.signingConfig != null }) throw new GradleException("Unexpected signing config")
+        }
+    }
+}
+gradle.taskGraph.whenReady { graph ->
+    if (graph.allTasks.any { it.name.startsWith('sign') || it.name.startsWith('validateSigning') }) {
+        throw new GradleException("Unexpected signing task in unsigned verification")
+    }
+}
